@@ -171,3 +171,17 @@ def test_build_open_reply_variants():
     text_local, markup_local = tg_local.build_open_reply()
     assert "https://" in text_local
     assert markup_local is None
+
+
+def test_parsed_proxy_config():
+    s_none = Settings(telegram_proxy="")
+    assert s_none.parsed_proxy is None
+
+    s_socks = Settings(telegram_proxy="socks5://alice:secret@127.0.0.1:1080")
+    assert s_socks.parsed_proxy == {
+        "scheme": "socks5",
+        "hostname": "127.0.0.1",
+        "port": 1080,
+        "username": "alice",
+        "password": "secret",
+    }

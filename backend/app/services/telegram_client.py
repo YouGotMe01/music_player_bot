@@ -173,39 +173,43 @@ class PyroforkTelegramClient:
             session_dir = self.settings.cache_dir_path.resolve() / "session"
             session_dir.mkdir(parents=True, exist_ok=True)
 
+            proxy_cfg = self.settings.parsed_proxy
+            common_kwargs = {
+                "api_id": self.settings.api_id,
+                "api_hash": self.settings.api_hash,
+                "proxy": proxy_cfg,
+                "alt_port": self.settings.telegram_alt_port,
+                "ipv6": self.settings.telegram_ipv6,
+                "sleep_threshold": 15,
+            }
+
             if self.settings.telegram_session_string:
                 self._mode = "user"
                 self._client = Client(
                     name="music_user_session",
-                    api_id=self.settings.api_id,
-                    api_hash=self.settings.api_hash,
                     session_string=self.settings.telegram_session_string,
                     in_memory=True,
                     no_updates=True,
-                    sleep_threshold=15,
+                    **common_kwargs,
                 )
                 if self.settings.bot_token:
                     self._bot_helper = Client(
                         name="music_bot_ui_helper",
-                        api_id=self.settings.api_id,
-                        api_hash=self.settings.api_hash,
                         bot_token=self.settings.bot_token,
                         in_memory=True,
                         no_updates=False,
-                        sleep_threshold=15,
+                        **common_kwargs,
                     )
                     self._register_bot_command_handlers(self._bot_helper)
             else:
                 self._mode = "bot"
                 self._client = Client(
                     name="music_bot_session",
-                    api_id=self.settings.api_id,
-                    api_hash=self.settings.api_hash,
                     bot_token=self.settings.bot_token,
                     workdir=str(session_dir),
                     no_updates=False,
                     skip_updates=False,
-                    sleep_threshold=15,
+                    **common_kwargs,
                 )
                 self._register_bot_peer_handler(self._client)
                 self._register_bot_command_handlers(self._client)

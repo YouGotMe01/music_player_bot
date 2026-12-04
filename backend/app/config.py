@@ -33,6 +33,15 @@ class Settings(BaseSettings):
         default="",
         description="Public HTTPS URL of the WaveVault Web UI for Telegram /open Mini App",
     )
+    telegram_proxy: str = Field(
+        default="",
+        description="Optional SOCKS5/HTTP proxy URL (e.g. socks5://127.0.0.1:1080)",
+    )
+    telegram_alt_port: bool = Field(
+        default=False,
+        description="Use Telegram alternate MTProto port (5222) when 443 is blocked",
+    )
+    telegram_ipv6: bool = Field(default=False, description="Enable IPv6 for Telegram MTProto")
 
     # Application & Auth settings
     app_secret_key: str = Field(
@@ -85,6 +94,28 @@ class Settings(BaseSettings):
             except ValueError:
                 result.append(item)
         return result
+
+    @property
+    def parsed_proxy(self) -> Optional[dict]:
+        """Parse TELEGRAM_PROXY URL into Pyrofork's proxy dict."""
+        raw = self.telegram_proxy.strip()
+        if not raw:
+            return None
+        from urllib.parse import urlparse
+
+        parsed = urlparse(raw)
+        if not parsed.scheme or not parsed.hostname or not parsed.port:
+            return None
+        cfg = {
+            "scheme": parsed.scheme,
+            "hostname": parsed.hostname,
+            "port": parsed.port,
+        }
+        if parsed.username:
+            cfg["username"] = parsed.username
+        if parsed.password:
+            cfg["password"] = parsed.password
+        return cfg
 
     @property
     def parsed_cors_origins(self) -> List[str]:
