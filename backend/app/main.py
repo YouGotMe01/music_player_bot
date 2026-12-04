@@ -62,6 +62,7 @@ def create_app(
         await tg_client.start()
 
         bg_sync_task: Optional[asyncio.Task] = None
+        bg_keepalive_task: Optional[asyncio.Task] = None
 
         async def _periodic_sync_loop():
             # Initial incremental sync (only scans messages after last_msg_id)
@@ -73,20 +74,45 @@ def create_app(
                 if tg_client_connected():
                     await indexer.sync_all(full_rescan=False)
 
+        async def _keepalive_ping_loop(target_url: str, interval_minutes: int):
+            import httpx
+
+            interval_sec = interval_minutes * 60
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as http:
+                while True:
+                    await asyncio.sleep(interval_sec)
+                    try:
+                        resp = await http.get(target_url)
+                        logger.debug("Keepalive ping %s -> %s", target_url, resp.status_code)
+                    except Exception as exc:
+                        logger.warning("Keepalive ping to %s failed: %s", target_url, exc)
+
         def tg_client_connected() -> bool:
             return bool(getattr(tg_client, "_connected", False) or getattr(tg_client, "connected", False))
 
         if app_settings.parsed_channel_ids and app_settings.sync_interval_minutes > 0:
             bg_sync_task = asyncio.create_task(_periodic_sync_loop())
 
+        keepalive_target = app_settings.resolved_keepalive_url
+        if keepalive_target and app_settings.keepalive_interval_minutes > 0:
+            bg_keepalive_task = asyncio.create_task(
+                _keepalive_ping_loop(keepalive_target, app_settings.keepalive_interval_minutes)
+            )
+            logger.info(
+                "Keepalive self-ping enabled every %d min -> %s",
+                app_settings.keepalive_interval_minutes,
+                keepalive_target,
+            )
+
         logger.info("Telegram Music Hosting API ready (v%s)", app_settings.app_version)
         try:
             yield
         finally:
-            if bg_sync_task is not None:
-                bg_sync_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await bg_sync_task
+            for task in (bg_sync_task, bg_keepalive_task):
+                if task is not None:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
             await tg_client.stop()
             await engine.dispose()
 

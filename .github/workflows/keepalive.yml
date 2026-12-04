@@ -1,0 +1,16 @@
+name: Keepalive Ping
+
+on:
+  schedule:
+    # Ping every 15 minutes to prevent idle-sleep on free/ephemeral VPS hosts
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    if: ${{ vars.KEEPALIVE_URL != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping WaveVault health endpoint
+        run: |
+          curl --fail --silent --show-error --max-time 15 "${{ vars.KEEPALIVE_URL }}"

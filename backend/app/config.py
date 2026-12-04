@@ -73,6 +73,13 @@ class Settings(BaseSettings):
     # Indexing & Runtime settings
     telegram_concurrency: int = Field(default=2, ge=1, le=8)
     sync_interval_minutes: int = Field(default=15, ge=0)
+    keepalive_url: str = Field(
+        default="",
+        description="URL to ping periodically to prevent VPS idle sleep (defaults to WEB_APP_URL/api/health)",
+    )
+    keepalive_interval_minutes: int = Field(
+        default=15, ge=0, description="Keepalive ping interval in minutes (0 disables)"
+    )
     log_level: str = Field(default="INFO")
     app_version: str = Field(default="1.0.0")
     frontend_dist_dir: str = Field(default="")
@@ -142,6 +149,17 @@ class Settings(BaseSettings):
     @property
     def cache_max_bytes(self) -> int:
         return int(self.cache_max_size_gb * 1024 * 1024 * 1024)
+
+    @property
+    def resolved_keepalive_url(self) -> str:
+        """Resolve the URL used for periodic keepalive pings."""
+        explicit = self.keepalive_url.strip()
+        if explicit:
+            return explicit
+        web_url = self.web_app_url.strip().rstrip("/")
+        if web_url:
+            return f"{web_url}/api/health"
+        return ""
 
 
 @lru_cache

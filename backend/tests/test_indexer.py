@@ -185,3 +185,18 @@ def test_parsed_proxy_config():
         "username": "alice",
         "password": "secret",
     }
+
+
+def test_resolved_keepalive_url():
+    assert Settings(web_app_url="", keepalive_url="").resolved_keepalive_url == ""
+    assert (
+        Settings(web_app_url="https://music.example.com/", keepalive_url="").resolved_keepalive_url
+        == "https://music.example.com/api/health"
+    )
+    assert (
+        Settings(
+            web_app_url="https://music.example.com",
+            keepalive_url="https://custom.example.com/ping",
+        ).resolved_keepalive_url
+        == "https://custom.example.com/ping"
+    )

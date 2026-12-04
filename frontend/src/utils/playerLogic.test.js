@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildMediaMetadataPayload,
   buildShuffledQueueKeepingFirst,
   getNextTrackIndex,
   getPrevTrackIndex,
@@ -45,4 +46,19 @@ test("queue play-next and removal adjust currentIndex cleanly", () => {
   const afterRemoveEmpty = removeSongAtIndex([{ id: 1 }], 0, 0);
   assert.deepEqual(afterRemoveEmpty.queue, []);
   assert.equal(afterRemoveEmpty.currentIndex, -1);
+});
+
+test("buildMediaMetadataPayload uses track artwork or fallback icon", () => {
+  const withArt = buildMediaMetadataPayload(
+    { id: 7, title: "Coolie", artist: "Anirudh", album: "OST", has_artwork: true },
+    "https://music.example.com"
+  );
+  assert.equal(withArt.title, "Coolie");
+  assert.equal(withArt.artwork[0].src, "https://music.example.com/api/songs/7/artwork");
+
+  const withoutArt = buildMediaMetadataPayload(
+    { id: 8, title: "Demo", has_artwork: false },
+    "https://music.example.com"
+  );
+  assert.equal(withoutArt.artwork[0].src, "https://music.example.com/icon-192.png");
 });

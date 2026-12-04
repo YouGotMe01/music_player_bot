@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import {
+  buildMediaMetadataPayload,
   buildShuffledQueueKeepingFirst,
   getNextTrackIndex,
   getPrevTrackIndex,
@@ -196,6 +197,20 @@ export function PlayerProvider({ children }) {
     const clamped = Math.max(0, Math.min(seconds, audio.duration || seconds));
     audio.currentTime = clamped;
     setCurrentTime(clamped);
+    if ("mediaSession" in navigator && typeof navigator.mediaSession.setPositionState === "function") {
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      if (dur > 0) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: dur,
+            playbackRate: audio.playbackRate || 1,
+            position: Math.min(clamped, dur),
+          });
+        } catch {
+          // Ignore unsupported position state
+        }
+      }
+    }
   }, []);
 
   const setVolumeLevel = useCallback((val) => {
@@ -416,6 +431,108 @@ export function PlayerProvider({ children }) {
       audio.removeEventListener("error", onError);
     };
   }, [loadAndPlaySong]);
+
+  // Sync OS / mobile notification center & lock-screen controls via Media Session API
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const audio = audioRef.current;
+
+    if (!currentSong) {
+      ms.metadata = null;
+      ms.playbackState = "none";
+      return;
+    }
+
+    if (typeof MediaMetadata !== "undefined") {
+      const payload = buildMediaMetadataPayload(currentSong, window.location.origin);
+      ms.metadata = new MediaMetadata(payload);
+    }
+    ms.playbackState = isPlaying ? "playing" : "paused";
+
+    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    if (dur > 0 && typeof ms.setPositionState === "function") {
+      try {
+        ms.setPositionState({
+          duration: dur,
+          playbackRate: audio.playbackRate || 1,
+          position: Math.max(0, Math.min(audio.currentTime || 0, dur)),
+        });
+      } catch {
+        // Ignore browser-specific setPositionState constraints
+      }
+    }
+  }, [currentSong, isPlaying, duration]);
+
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const handlers = [
+      [
+        "play",
+        () => {
+          if (audioRef.current.paused) togglePlayPause();
+        },
+      ],
+      [
+        "pause",
+        () => {
+          if (!audioRef.current.paused) {
+            audioRef.current.pause();
+            setIsPlaying(false);
+          }
+        },
+      ],
+      ["previoustrack", () => playPrevTrack()],
+      ["nexttrack", () => playNextTrack()],
+      [
+        "seekto",
+        (details) => {
+          if (typeof details?.seekTime === "number") seekTo(details.seekTime);
+        },
+      ],
+      [
+        "seekbackward",
+        (details) => {
+          const offset = details?.seekOffset || 10;
+          seekTo((audioRef.current.currentTime || 0) - offset);
+        },
+      ],
+      [
+        "seekforward",
+        (details) => {
+          const offset = details?.seekOffset || 10;
+          seekTo((audioRef.current.currentTime || 0) + offset);
+        },
+      ],
+      [
+        "stop",
+        () => {
+          audioRef.current.pause();
+          seekTo(0);
+          setIsPlaying(false);
+        },
+      ],
+    ];
+
+    for (const [action, fn] of handlers) {
+      try {
+        ms.setActionHandler(action, fn);
+      } catch {
+        // Ignore actions unsupported on this platform
+      }
+    }
+
+    return () => {
+      for (const [action] of handlers) {
+        try {
+          ms.setActionHandler(action, null);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    };
+  }, [togglePlayPause, playPrevTrack, playNextTrack, seekTo]);
 
   // Global keyboard shortcut: Space to play/pause when not typing in an input
   useEffect(() => {

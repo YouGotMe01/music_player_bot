@@ -59,3 +59,17 @@ export function removeSongAtIndex(queue, currentIndex, removeIndex) {
   }
   return { queue: next, currentIndex: nextIdx };
 }
+
+export function buildMediaMetadataPayload(song, origin = "") {
+  if (!song) return null;
+  const base = origin ? origin.replace(/\/$/, "") : "";
+  const artwork = song.has_artwork
+    ? [{ src: `${base}/api/songs/${song.id}/artwork`, sizes: "512x512", type: "image/jpeg" }]
+    : [{ src: `${base}/icon-192.png`, sizes: "192x192", type: "image/png" }];
+  return {
+    title: song.title || "Untitled Track",
+    artist: song.artist || "Unknown Artist",
+    album: song.album || "WaveVault",
+    artwork,
+  };
+}

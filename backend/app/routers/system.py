@@ -20,9 +20,9 @@ from app.services.telegram_client import TelegramProvider
 router = APIRouter(prefix="/api", tags=["system"])
 
 
-@router.get("/health")
+@router.api_route("/health", methods=["GET", "HEAD"])
 async def health_check():
-    """Lightweight unauthenticated health endpoint for Docker/reverse proxy checks."""
+    """Lightweight unauthenticated health endpoint for Docker, proxies, and keepalive pings."""
     return {"status": "ok"}
 
 
