@@ -651,6 +651,18 @@ a:focus-visible {
   gap: 10px;
 }
 
+.volume-control-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mobile-volume-btn,
+.volume-popover {
+  display: none;
+}
+
 .volume-slider {
   width: 96px;
   flex: 0 0 96px;
@@ -888,8 +900,28 @@ a:focus-visible {
     order: 3;
   }
 
-  .volume-slider {
+  .volume-slider,
+  .desktop-mute-btn {
     display: none;
+  }
+
+  .mobile-volume-btn {
+    display: inline-flex;
+  }
+
+  .volume-popover {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 10px);
+    background-color: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    padding: 6px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 210px;
+    z-index: 55;
   }
 
   .mobile-nav {

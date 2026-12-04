@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Heart,
   ListOrdered,
@@ -37,8 +38,10 @@ export function PlayerBar({ onToggleFavorite }) {
     toggleShuffle,
     cycleRepeat,
   } = usePlayer();
+  const [mobileVolumeOpen, setMobileVolumeOpen] = useState(false);
 
   const totalDur = duration || currentSong?.duration || 0;
+  const effectiveVolume = muted ? 0 : volume;
 
   return (
     <footer className="player-bar" aria-label="Audio player">
@@ -153,31 +156,73 @@ export function PlayerBar({ onToggleFavorite }) {
           aria-label="Toggle playback queue"
           aria-expanded={queueOpen}
           title="Queue"
-          onClick={() => setQueueOpen(!queueOpen)}
+          onClick={() => {
+            setMobileVolumeOpen(false);
+            setQueueOpen(!queueOpen);
+          }}
         >
           <ListOrdered size={18} />
         </button>
 
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={muted ? "Unmute" : "Mute"}
-          title={muted ? "Unmute" : "Mute"}
-          onClick={toggleMute}
-        >
-          {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
-        </button>
+        <div className="volume-control-wrap">
+          <button
+            type="button"
+            className="icon-btn desktop-mute-btn"
+            aria-label={effectiveVolume === 0 ? "Unmute" : "Mute"}
+            title={effectiveVolume === 0 ? "Unmute" : "Mute"}
+            onClick={toggleMute}
+          >
+            {effectiveVolume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+          </button>
 
-        <input
-          type="range"
-          className="range-slider volume-slider"
-          aria-label="Volume"
-          min={0}
-          max={1}
-          step={0.02}
-          value={muted ? 0 : volume}
-          onChange={(e) => setVolumeLevel(Number(e.target.value))}
-        />
+          <button
+            type="button"
+            className={`icon-btn mobile-volume-btn ${mobileVolumeOpen ? "active" : ""}`}
+            aria-label="Volume controls"
+            aria-expanded={mobileVolumeOpen}
+            title="Volume"
+            onClick={() => setMobileVolumeOpen((open) => !open)}
+          >
+            {effectiveVolume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+          </button>
+
+          <input
+            type="range"
+            className="range-slider volume-slider"
+            aria-label="Volume"
+            min={0}
+            max={1}
+            step={0.02}
+            value={effectiveVolume}
+            onChange={(e) => setVolumeLevel(Number(e.target.value))}
+          />
+
+          {mobileVolumeOpen && (
+            <div className="volume-popover" role="dialog" aria-label="Mobile volume">
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={effectiveVolume === 0 ? "Unmute" : "Mute"}
+                onClick={toggleMute}
+              >
+                {effectiveVolume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+              </button>
+              <input
+                type="range"
+                className="range-slider"
+                aria-label="Mobile volume slider"
+                min={0}
+                max={1}
+                step={0.02}
+                value={effectiveVolume}
+                onChange={(e) => setVolumeLevel(Number(e.target.value))}
+              />
+              <span className="time-label right" style={{ minWidth: 34 }}>
+                {Math.round(effectiveVolume * 100)}%
+              </span>
+            </div>
+          )}
+        </div>
       </div>
     </footer>
   );

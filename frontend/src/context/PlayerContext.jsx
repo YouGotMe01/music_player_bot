@@ -27,8 +27,10 @@ export function PlayerProvider({ children }) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(() => {
-    const saved = Number(localStorage.getItem("wv_volume"));
-    return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.85;
+    const raw = localStorage.getItem("wv_volume");
+    if (raw === null || raw === "") return 1;
+    const saved = Number(raw);
+    return Number.isFinite(saved) && saved > 0 && saved <= 1 ? saved : 1;
   });
   const [muted, setMuted] = useState(false);
   const [shuffle, setShuffle] = useState(false);
@@ -207,10 +209,19 @@ export function PlayerProvider({ children }) {
 
   const toggleMute = useCallback(() => {
     const audio = audioRef.current;
-    const nextMuted = !muted;
-    setMuted(nextMuted);
-    audio.muted = nextMuted;
-  }, [muted]);
+    const isCurrentlyMuted = muted || volume === 0;
+    if (isCurrentlyMuted) {
+      const restored = volume > 0 ? volume : 1;
+      setVolume(restored);
+      setMuted(false);
+      audio.volume = restored;
+      audio.muted = false;
+      localStorage.setItem("wv_volume", String(restored));
+    } else {
+      setMuted(true);
+      audio.muted = true;
+    }
+  }, [muted, volume]);
 
   const toggleShuffle = useCallback(() => {
     setShuffle((prev) => {

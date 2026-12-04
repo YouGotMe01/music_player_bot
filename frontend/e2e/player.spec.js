@@ -53,8 +53,10 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   await seekSlider.dispatchEvent("change");
   await expect(page.getByTestId("player-current-time")).not.toHaveText("0:00");
 
-  // Volume adjustment
+  // Volume starts at full (100%, unmuted) and can be adjusted
   const volSlider = page.getByLabel("Volume");
+  await expect(volSlider).toHaveValue("1");
+  await expect(page.getByRole("button", { name: "Mute", exact: true })).toBeVisible();
   await volSlider.fill("0.4");
   await volSlider.dispatchEvent("change");
 
@@ -127,4 +129,14 @@ test("mobile viewport layout fits cleanly without horizontal overflow", async ({
 
   await mobileNav.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("button", { name: /Logout/ })).toBeVisible();
+
+  // Mobile volume popover works cleanly
+  await page.getByRole("button", { name: "Volume controls" }).click();
+  const mobileVolDialog = page.getByRole("dialog", { name: "Mobile volume" });
+  await expect(mobileVolDialog).toBeVisible();
+  const mobileVolSlider = page.getByLabel("Mobile volume slider");
+  await expect(mobileVolSlider).toHaveValue("1");
+  await mobileVolSlider.fill("0.6");
+  await mobileVolSlider.dispatchEvent("change");
+  await expect(mobileVolDialog.getByText("60%")).toBeVisible();
 });
