@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  buildShuffledQueueKeepingFirst,
+  getNextTrackIndex,
+  getPrevTrackIndex,
+  insertSongNext,
+  removeSongAtIndex,
+} from "./playerLogic.js";
+
+const tracks = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
+
+test("shuffle keeps selected track first and preserves all items", () => {
+  const result = buildShuffledQueueKeepingFirst(tracks, tracks[2], () => 0.25);
+  assert.equal(result[0].id, 3);
+  assert.equal(result.length, 4);
+  assert.deepEqual(
+    result.map((t) => t.id).sort((a, b) => a - b),
+    [1, 2, 3, 4]
+  );
+});
+
+test("repeat logic handles off, all, and one modes", () => {
+  assert.equal(getNextTrackIndex(3, 4, "off"), -1);
+  assert.equal(getNextTrackIndex(3, 4, "all"), 0);
+  assert.equal(getNextTrackIndex(2, 4, "one"), 2);
+
+  assert.equal(getPrevTrackIndex(0, 4, "off", 0), 0);
+  assert.equal(getPrevTrackIndex(0, 4, "all", 0), 3);
+  assert.equal(getPrevTrackIndex(2, 4, "off", 5), 2); // >3s restarts track
+  assert.equal(getPrevTrackIndex(2, 4, "off", 1), 1);
+});
+
+test("queue play-next and removal adjust currentIndex cleanly", () => {
+  const { queue, currentIndex } = insertSongNext(tracks, 1, { id: 99 });
+  assert.deepEqual(
+    queue.map((t) => t.id),
+    [1, 2, 99, 3, 4]
+  );
+  assert.equal(currentIndex, 1);
+
+  const afterRemoveBefore = removeSongAtIndex(queue, 2, 0);
+  assert.equal(afterRemoveBefore.currentIndex, 1);
+
+  const afterRemoveEmpty = removeSongAtIndex([{ id: 1 }], 0, 0);
+  assert.deepEqual(afterRemoveEmpty.queue, []);
+  assert.equal(afterRemoveEmpty.currentIndex, -1);
+});

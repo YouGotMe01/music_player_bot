@@ -1,0 +1,29 @@
+# Secrets & Telegram sessions (NEVER commit!)
+.env
+.env.*
+!.env.example
+*.session
+*.session-journal
+
+# Persistent runtime data
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node & Vite & Playwright
+node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+
+# OS & Editors
+.DS_Store
+Thumbs.db

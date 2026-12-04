@@ -1,0 +1,149 @@
+import { useEffect, useState } from "react";
+import { Copy, Edit2, Play, Shuffle, Trash2 } from "lucide-react";
+import { api } from "../api/client";
+import { EmptyState } from "../components/EmptyState";
+import { CreatePlaylistModal } from "../components/PlaylistModal";
+import { SongTable } from "../components/SongTable";
+import { usePlayer } from "../context/PlayerContext";
+
+export function PlaylistDetailPage({
+  playlistId,
+  onToggleFavorite,
+  onPlaylistChanged,
+  onNavigate,
+}) {
+  const { playPlaylist } = usePlayer();
+  const [playlist, setPlaylist] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await api.getPlaylist(playlistId);
+      setPlaylist(data);
+    } catch (err) {
+      setError(err.message || "Playlist not found");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [playlistId]);
+
+  const handleRename = async (name, description) => {
+    await api.updatePlaylist(playlistId, { name, description });
+    await load();
+    onPlaylistChanged();
+  };
+
+  const handleRemoveSong = async (songId) => {
+    const updated = await api.removeSongFromPlaylist(playlistId, songId);
+    setPlaylist(updated);
+    onPlaylistChanged();
+  };
+
+  const handleMoveSong = async (fromIdx, toIdx) => {
+    if (!playlist) return;
+    const ids = playlist.songs.map((s) => s.id);
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved);
+    const updated = await api.reorderPlaylist(playlistId, ids);
+    setPlaylist(updated);
+  };
+
+  const handleDuplicate = async () => {
+    const copy = await api.duplicatePlaylist(playlistId);
+    onPlaylistChanged();
+    onNavigate(`playlist:${copy.id}`);
+  };
+
+  const handleDelete = async () => {
+    await api.deletePlaylist(playlistId);
+    onPlaylistChanged();
+    onNavigate("playlists");
+  };
+
+  if (loading) return <div className="skeleton-row" />;
+  if (error || !playlist) return <div className="error-banner">{error || "Playlist not found"}</div>;
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{playlist.name}</h1>
+          <p className="page-subtitle">
+            {playlist.description ? `${playlist.description} · ` : ""}
+            {playlist.songs.length} tracks
+          </p>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={playlist.songs.length === 0}
+            onClick={() => playPlaylist(playlist.songs, { shuffle: false })}
+          >
+            <Play size={16} fill="currentColor" />
+            Play
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={playlist.songs.length === 0}
+            onClick={() => playPlaylist(playlist.songs, { shuffle: true })}
+          >
+            <Shuffle size={15} />
+            Shuffle
+          </button>
+          <button type="button" className="btn-secondary" onClick={() => setEditing(true)}>
+            <Edit2 size={14} />
+            Rename
+          </button>
+          <button type="button" className="btn-secondary" onClick={handleDuplicate}>
+            <Copy size={14} />
+            Duplicate
+          </button>
+          <button type="button" className="btn-danger" onClick={handleDelete}>
+            <Trash2 size={14} />
+            Delete
+          </button>
+        </div>
+      </div>
+
+      {playlist.songs.length === 0 ? (
+        <EmptyState
+          title="This playlist is empty"
+          description="Use the + button on any track in Your Library or Search to add songs here."
+        />
+      ) : (
+        <SongTable
+          songs={playlist.songs}
+          onToggleFavorite={(s) =>
+            onToggleFavorite(s, (updated) =>
+              setPlaylist((prev) => ({
+                ...prev,
+                songs: prev.songs.map((x) => (x.id === updated.id ? updated : x)),
+              }))
+            )
+          }
+          onRemoveFromPlaylist={handleRemoveSong}
+          onMoveSong={handleMoveSong}
+        />
+      )}
+
+      {editing && (
+        <CreatePlaylistModal
+          initial={playlist}
+          onClose={() => setEditing(false)}
+          onSubmit={handleRename}
+        />
+      )}
+    </div>
+  );
+}

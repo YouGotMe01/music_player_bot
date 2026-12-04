@@ -1,0 +1,107 @@
+/**
+ * Lightweight REST API client using HTTP-only session cookies.
+ */
+
+export class ApiError extends Error {
+  constructor(message, status, detail = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function request(path, options = {}) {
+  const { body, headers = {}, ...rest } = options;
+  const init = {
+    credentials: "include",
+    headers: {
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    ...rest,
+  };
+
+  const res = await fetch(path, init);
+  if (res.status === 204) {
+    return null;
+  }
+
+  let data = null;
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    data = await res.json().catch(() => null);
+  }
+
+  if (!res.ok) {
+    const msg = (data && data.detail) || `Request failed (${res.status})`;
+    throw new ApiError(msg, res.status, data);
+  }
+  return data;
+}
+
+export const api = {
+  // Auth
+  login: (username, password) =>
+    request("/api/auth/login", { method: "POST", body: { username, password } }),
+  logout: () => request("/api/auth/logout", { method: "POST" }),
+  me: () => request("/api/auth/me"),
+
+  // Library & Songs
+  getLibrary: ({ sort = "recent", limit = 50, offset = 0 } = {}) =>
+    request(`/api/library?sort=${encodeURIComponent(sort)}&limit=${limit}&offset=${offset}`),
+  getRecentlyAdded: (limit = 16) =>
+    request(`/api/library/recently-added?limit=${limit}`),
+  getLibraryStats: () => request("/api/library/stats"),
+  triggerSync: ({ fullRescan = false, wait = false } = {}) =>
+    request(`/api/library/sync?wait=${wait}`, {
+      method: "POST",
+      body: { full_rescan: fullRescan },
+    }),
+
+  searchSongs: (q, { limit = 50, offset = 0 } = {}) =>
+    request(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
+  searchSuggestions: (q) =>
+    request(`/api/search/suggestions?q=${encodeURIComponent(q)}`),
+  prefetchSong: (songId) =>
+    request(`/api/songs/${songId}/prefetch`, { method: "POST" }),
+
+  // Playlists
+  getPlaylists: () => request("/api/playlists"),
+  createPlaylist: (name, description = "") =>
+    request("/api/playlists", { method: "POST", body: { name, description } }),
+  getPlaylist: (id) => request(`/api/playlists/${id}`),
+  updatePlaylist: (id, patch) =>
+    request(`/api/playlists/${id}`, { method: "PATCH", body: patch }),
+  deletePlaylist: (id) => request(`/api/playlists/${id}`, { method: "DELETE" }),
+  addSongToPlaylist: (playlistId, songId) =>
+    request(`/api/playlists/${playlistId}/songs`, {
+      method: "POST",
+      body: { song_id: songId },
+    }),
+  removeSongFromPlaylist: (playlistId, songId) =>
+    request(`/api/playlists/${playlistId}/songs/${songId}`, { method: "DELETE" }),
+  reorderPlaylist: (playlistId, songIds) =>
+    request(`/api/playlists/${playlistId}/reorder`, {
+      method: "PUT",
+      body: { song_ids: songIds },
+    }),
+  duplicatePlaylist: (playlistId) =>
+    request(`/api/playlists/${playlistId}/duplicate`, { method: "POST" }),
+
+  // Favorites
+  getFavorites: () => request("/api/favorites"),
+  addFavorite: (songId) => request(`/api/favorites/${songId}`, { method: "POST" }),
+  removeFavorite: (songId) => request(`/api/favorites/${songId}`, { method: "DELETE" }),
+
+  // History
+  getHistory: ({ limit = 25, unique = false } = {}) =>
+    request(`/api/history?limit=${limit}&unique=${unique}`),
+  recordHistory: (songId, completed = false) =>
+    request("/api/history", { method: "POST", body: { song_id: songId, completed } }),
+
+  // System
+  getSystemStatus: () => request("/api/system/status"),
+  clearCache: () => request("/api/system/cache", { method: "DELETE" }),
+};

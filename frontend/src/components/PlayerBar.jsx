@@ -1,0 +1,184 @@
+import {
+  Heart,
+  ListOrdered,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { usePlayer } from "../context/PlayerContext";
+import { formatTime } from "../utils/format";
+import { ArtworkImage } from "./ArtworkImage";
+
+export function PlayerBar({ onToggleFavorite }) {
+  const {
+    currentSong,
+    isPlaying,
+    isBuffering,
+    currentTime,
+    duration,
+    volume,
+    muted,
+    shuffle,
+    repeatMode,
+    queueOpen,
+    setQueueOpen,
+    togglePlayPause,
+    playNextTrack,
+    playPrevTrack,
+    seekTo,
+    setVolumeLevel,
+    toggleMute,
+    toggleShuffle,
+    cycleRepeat,
+  } = usePlayer();
+
+  const totalDur = duration || currentSong?.duration || 0;
+
+  return (
+    <footer className="player-bar" aria-label="Audio player">
+      <div className="player-track-info">
+        <div className="player-art">
+          <ArtworkImage song={currentSong} size={52} />
+        </div>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="song-title-text" data-testid="player-title">
+            {currentSong ? currentSong.title : "Nothing playing"}
+          </div>
+          <div className="song-artist-text" data-testid="player-artist">
+            {currentSong ? currentSong.artist : "Select a song to start"}
+          </div>
+        </div>
+        {currentSong && (
+          <button
+            type="button"
+            className={`icon-btn ${currentSong.is_favorite ? "active" : ""}`}
+            aria-label={currentSong.is_favorite ? "Remove from favorites" : "Add to favorites"}
+            onClick={() => onToggleFavorite(currentSong)}
+          >
+            <Heart
+              size={17}
+              fill={currentSong.is_favorite ? "currentColor" : "none"}
+            />
+          </button>
+        )}
+      </div>
+
+      <div className="player-controls-col">
+        <div className="player-buttons">
+          <button
+            type="button"
+            className={`icon-btn ${shuffle ? "active" : ""}`}
+            aria-label="Toggle shuffle"
+            aria-pressed={shuffle}
+            title="Shuffle"
+            onClick={toggleShuffle}
+          >
+            <Shuffle size={17} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Previous track"
+            title="Previous"
+            disabled={!currentSong}
+            onClick={playPrevTrack}
+          >
+            <SkipBack size={18} />
+          </button>
+          <button
+            type="button"
+            className="play-pause-btn"
+            aria-label={isPlaying ? "Pause" : "Play"}
+            disabled={!currentSong}
+            onClick={togglePlayPause}
+          >
+            {isPlaying ? (
+              <Pause size={18} fill="currentColor" />
+            ) : (
+              <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
+            )}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Next track"
+            title="Next"
+            disabled={!currentSong}
+            onClick={playNextTrack}
+          >
+            <SkipForward size={18} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn ${repeatMode !== "off" ? "active" : ""}`}
+            aria-label={`Repeat mode: ${repeatMode}`}
+            title={`Repeat: ${repeatMode}`}
+            onClick={cycleRepeat}
+          >
+            {repeatMode === "one" ? <Repeat1 size={17} /> : <Repeat size={17} />}
+          </button>
+        </div>
+
+        <div className="progress-row">
+          <span className="time-label" data-testid="player-current-time">
+            {formatTime(currentTime)}
+          </span>
+          <input
+            type="range"
+            className="range-slider"
+            aria-label="Seek playback position"
+            min={0}
+            max={totalDur > 0 ? totalDur : 100}
+            step={0.5}
+            value={Math.min(currentTime, totalDur || 0)}
+            disabled={!currentSong}
+            onChange={(e) => seekTo(Number(e.target.value))}
+          />
+          <span className="time-label right" data-testid="player-duration">
+            {isBuffering ? "..." : formatTime(totalDur)}
+          </span>
+        </div>
+      </div>
+
+      <div className="player-right-col">
+        <button
+          type="button"
+          className={`icon-btn ${queueOpen ? "active" : ""}`}
+          aria-label="Toggle playback queue"
+          aria-expanded={queueOpen}
+          title="Queue"
+          onClick={() => setQueueOpen(!queueOpen)}
+        >
+          <ListOrdered size={18} />
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={muted ? "Unmute" : "Mute"}
+          title={muted ? "Unmute" : "Mute"}
+          onClick={toggleMute}
+        >
+          {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+        </button>
+
+        <input
+          type="range"
+          className="range-slider volume-slider"
+          aria-label="Volume"
+          min={0}
+          max={1}
+          step={0.02}
+          value={muted ? 0 : volume}
+          onChange={(e) => setVolumeLevel(Number(e.target.value))}
+        />
+      </div>
+    </footer>
+  );
+}

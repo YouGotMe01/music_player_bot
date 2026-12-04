@@ -1,0 +1,148 @@
+"""Pydantic schemas for REST API requests and responses."""
+
+from datetime import datetime
+from typing import List, Optional
+
+from pydantic import BaseModel, Field
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class AuthUserResponse(BaseModel):
+    username: str
+    authenticated: bool = True
+
+
+class SongOut(BaseModel):
+    id: int
+    telegram_chat_id: int
+    telegram_message_id: int
+    filename: str
+    title: str
+    artist: str
+    album: str
+    duration: Optional[int] = None
+    file_size: Optional[int] = None
+    mime_type: Optional[str] = None
+    audio_codec: Optional[str] = None
+    has_artwork: bool = False
+    indexed_at: datetime
+    is_available: bool
+    is_favorite: bool = False
+
+    model_config = {"from_attributes": True}
+
+
+class PaginatedSongsResponse(BaseModel):
+    items: List[SongOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class LibraryStatsResponse(BaseModel):
+    total_songs: int
+    available_songs: int
+    unavailable_songs: int
+    total_playlists: int
+    total_favorites: int
+    total_duration_seconds: int
+    total_size_bytes: int
+
+
+class SyncRequest(BaseModel):
+    full_rescan: bool = False
+
+
+class SyncProgressResponse(BaseModel):
+    is_running: bool
+    mode: str
+    current_channel: Optional[str] = None
+    processed_messages: int
+    total_messages: int
+    added: int
+    updated: int
+    duplicates_skipped: int
+    non_audio_skipped: int
+    deleted_marked: int
+    errors: int
+    last_error: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+
+
+class PlaylistCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=1000)
+
+
+class PlaylistUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=1000)
+
+
+class PlaylistAddSongRequest(BaseModel):
+    song_id: int = Field(gt=0)
+
+
+class PlaylistReorderRequest(BaseModel):
+    song_ids: List[int] = Field(min_length=1)
+
+
+class PlaylistOut(BaseModel):
+    id: int
+    name: str
+    description: str
+    song_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class PlaylistDetailOut(PlaylistOut):
+    songs: List[SongOut] = Field(default_factory=list)
+
+
+class HistoryCreateRequest(BaseModel):
+    song_id: int = Field(gt=0)
+    completed: bool = False
+
+
+class HistoryEntryOut(BaseModel):
+    id: int
+    played_at: datetime
+    completed: bool
+    song: SongOut
+
+
+class ChannelStatusOut(BaseModel):
+    chat_id: int
+    title: str
+    username: Optional[str] = None
+    accessible: bool
+    error: Optional[str] = None
+
+
+class CacheStatsOut(BaseModel):
+    cache_directory: str
+    used_bytes: int
+    max_bytes: int
+    file_count: int
+    artwork_bytes: int
+
+
+class SystemStatusOut(BaseModel):
+    app_version: str
+    telegram_configured: bool
+    telegram_connected: bool
+    telegram_mode: str
+    telegram_account: Optional[str] = None
+    telegram_username: Optional[str] = None
+    telegram_error: Optional[str] = None
+    channels: List[ChannelStatusOut]
+    last_sync_at: Optional[str] = None
+    last_sync_status: Optional[str] = None
+    sync_progress: SyncProgressResponse
+    cache: CacheStatsOut

@@ -1,0 +1,118 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import List, Optional, Union
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Typed application settings."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Telegram MTProto / Bot settings
+    bot_token: str = Field(default="", description="Optional Telegram Bot API token")
+    api_id: int = Field(default=0, description="Telegram API ID from my.telegram.org")
+    api_hash: str = Field(default="", description="Telegram API Hash from my.telegram.org")
+    telegram_session_string: str = Field(
+        default="", description="Pyrofork user session string for private channel access"
+    )
+    telegram_channel_ids: str = Field(
+        default="", description="Comma or space-separated channel IDs or usernames"
+    )
+    admin_user_id: Optional[int] = Field(default=None, description="Optional Telegram admin user ID")
+    web_app_url: str = Field(
+        default="",
+        description="Public HTTPS URL of the WaveVault Web UI for Telegram /open Mini App",
+    )
+
+    # Application & Auth settings
+    app_secret_key: str = Field(
+        default="change-me-in-production-use-64-hex-chars",
+        description="Secret key for signing session cookies",
+    )
+    app_username: str = Field(default="admin", description="Single-user login username")
+    app_password_hash: str = Field(
+        default="", description="Password hash generated via scripts/hash_password.py"
+    )
+    session_expire_hours: int = Field(default=168, ge=1, description="Session cookie TTL in hours")
+    cookie_secure: bool = Field(
+        default=False, description="Set Secure flag on cookies (enable behind HTTPS)"
+    )
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173",
+        description="Comma-separated allowed CORS origins",
+    )
+
+    # Login rate limiting
+    login_rate_limit_attempts: int = Field(default=10, ge=1)
+    login_rate_limit_window_seconds: int = Field(default=300, ge=10)
+
+    # Storage & Cache settings
+    database_url: str = Field(default="sqlite:///./data/music.db")
+    cache_directory: str = Field(default="./data/cache")
+    cache_max_size_gb: float = Field(default=2.0, gt=0.0)
+
+    # Indexing & Runtime settings
+    telegram_concurrency: int = Field(default=2, ge=1, le=8)
+    sync_interval_minutes: int = Field(default=15, ge=0)
+    log_level: str = Field(default="INFO")
+    app_version: str = Field(default="1.0.0")
+    frontend_dist_dir: str = Field(default="")
+
+    @property
+    def parsed_channel_ids(self) -> List[Union[int, str]]:
+        """Parse TELEGRAM_CHANNEL_IDS into ints (for numeric IDs) or strings (usernames)."""
+        if not self.telegram_channel_ids:
+            return []
+        raw_items = [
+            item.strip()
+            for item in self.telegram_channel_ids.replace(",", " ").split()
+            if item.strip()
+        ]
+        result: List[Union[int, str]] = []
+        for item in raw_items:
+            try:
+                result.append(int(item))
+            except ValueError:
+                result.append(item)
+        return result
+
+    @property
+    def parsed_cors_origins(self) -> List[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def async_database_url(self) -> str:
+        """Convert standard sqlite:/// URLs to sqlite+aiosqlite:/// for async SQLAlchemy."""
+        url = self.database_url.strip()
+        if url.startswith("sqlite+aiosqlite://"):
+            return url
+        if url.startswith("sqlite://"):
+            return url.replace("sqlite://", "sqlite+aiosqlite://", 1)
+        return url
+
+    @property
+    def cache_dir_path(self) -> Path:
+        return Path(self.cache_directory)
+
+    @property
+    def artwork_dir_path(self) -> Path:
+        return self.cache_dir_path / "artwork"
+
+    @property
+    def cache_max_bytes(self) -> int:
+        return int(self.cache_max_size_gb * 1024 * 1024 * 1024)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,11 @@
+# Replace :80 with your domain (e.g. music.example.com) for automatic Let's Encrypt HTTPS.
+:80 {
+    encode zstd gzip
+
+    reverse_proxy app:8000 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
