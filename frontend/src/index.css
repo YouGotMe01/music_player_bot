@@ -913,15 +913,31 @@ a:focus-visible {
     position: absolute;
     right: 0;
     bottom: calc(100% + 10px);
-    background-color: var(--bg-card);
-    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-elevated);
+    border: 1px solid #3e3e3e;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
     border-radius: 999px;
-    padding: 6px 12px;
+    padding: 8px 12px;
     display: flex;
     align-items: center;
     gap: 8px;
-    width: 210px;
+    width: 220px;
     z-index: 55;
+  }
+
+  .volume-popover .range-slider {
+    height: 6px;
+    touch-action: none;
+  }
+
+  .volume-popover .range-slider::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+  }
+
+  .volume-popover .range-slider::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
   }
 
   .mobile-nav {
