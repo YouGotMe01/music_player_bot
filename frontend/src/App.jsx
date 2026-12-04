@@ -5,6 +5,7 @@ import { PlayerBar } from "./components/PlayerBar";
 import { AddToPlaylistModal, CreatePlaylistModal } from "./components/PlaylistModal";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { Sidebar } from "./components/Sidebar";
+import { TelegramMiniAppBridge, isInsideTelegramMiniApp } from "./components/TelegramMiniAppBridge";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { PlayerProvider, usePlayer } from "./context/PlayerContext";
 import { FavoritesPage } from "./pages/FavoritesPage";
@@ -175,6 +176,7 @@ function AuthenticatedShell() {
       <PlayerBar onToggleFavorite={(song) => handleToggleFavorite(song)} />
       <MobileNav activeRoute={route} onNavigate={setRoute} />
       <QueueDrawer />
+      <TelegramMiniAppBridge route={route} onNavigate={setRoute} />
 
       {createOpen && (
         <CreatePlaylistModal
@@ -216,11 +218,28 @@ function AppRouter() {
 export default function App() {
   useEffect(() => {
     const tgApp = window.Telegram?.WebApp;
-    if (tgApp) {
-      tgApp.ready();
-      tgApp.expand();
-      tgApp.setHeaderColor?.("#121212");
-      tgApp.setBackgroundColor?.("#121212");
+    if (!tgApp) return;
+
+    tgApp.ready();
+    tgApp.expand();
+    tgApp.setHeaderColor?.("#121212");
+    tgApp.setBackgroundColor?.("#121212");
+
+    if (isInsideTelegramMiniApp(tgApp)) {
+      tgApp.setBottomBarColor?.("#181818");
+      tgApp.disableVerticalSwipes?.();
+
+      const syncViewport = () => {
+        if (tgApp.viewportStableHeight > 0) {
+          document.documentElement.style.setProperty(
+            "--app-height",
+            `${tgApp.viewportStableHeight}px`
+          );
+        }
+      };
+      syncViewport();
+      tgApp.onEvent?.("viewportChanged", syncViewport);
+      return () => tgApp.offEvent?.("viewportChanged", syncViewport);
     }
   }, []);
 
