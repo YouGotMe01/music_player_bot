@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import {
+  appendRandomSongsToQueue,
   buildMediaMetadataPayload,
   buildShuffledQueueKeepingFirst,
   getNextTrackIndex,
@@ -36,12 +37,17 @@ export function PlayerProvider({ children }) {
   const [muted, setMuted] = useState(false);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState("off"); // "off" | "all" | "one"
+  const [autoplayRandom, setAutoplayRandom] = useState(() => {
+    const saved = localStorage.getItem("wv_autoplay");
+    return saved === null ? true : saved === "true";
+  });
   const [queueOpen, setQueueOpen] = useState(false);
   const [playerError, setPlayerError] = useState(null);
 
-  const stateRef = useRef({ queue, currentIndex, repeatMode, shuffle });
-  stateRef.current = { queue, currentIndex, repeatMode, shuffle };
+  const stateRef = useRef({ queue, currentIndex, repeatMode, shuffle, autoplayRandom });
+  stateRef.current = { queue, currentIndex, repeatMode, shuffle, autoplayRandom };
   const prefetchTimerRef = useRef(null);
+  const autoplayLockRef = useRef(false);
 
   const currentSong = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
 
@@ -159,11 +165,46 @@ export function PlayerProvider({ children }) {
     }
   }, [currentSong]);
 
+  const continueWithRandomSongs = useCallback(async () => {
+    if (autoplayLockRef.current) return;
+    autoplayLockRef.current = true;
+    try {
+      const { queue: q, currentIndex: idx } = stateRef.current;
+      const cur = q[idx];
+      const randomSongs = await api.getRandomSongs({
+        limit: 10,
+        excludeIds: q.map((s) => s.id),
+        lastSongId: cur?.id ?? null,
+      });
+      if (!randomSongs || randomSongs.length === 0) {
+        setIsPlaying(false);
+        return;
+      }
+      const { queue: nextQueue, firstNewIndex } = appendRandomSongsToQueue(q, randomSongs);
+      if (firstNewIndex < 0 || !nextQueue[firstNewIndex]) {
+        setIsPlaying(false);
+        return;
+      }
+      setQueue(nextQueue);
+      setOriginalQueue(nextQueue);
+      setCurrentIndex(firstNewIndex);
+      await loadAndPlaySong(nextQueue[firstNewIndex]);
+    } catch {
+      setIsPlaying(false);
+    } finally {
+      autoplayLockRef.current = false;
+    }
+  }, [loadAndPlaySong]);
+
   const playNextTrack = useCallback(() => {
-    const { queue: q, currentIndex: idx, repeatMode: rep } = stateRef.current;
+    const { queue: q, currentIndex: idx, repeatMode: rep, autoplayRandom: auto } = stateRef.current;
     const nextIdx = getNextTrackIndex(idx, q.length, rep);
     if (nextIdx === -1) {
-      setIsPlaying(false);
+      if (auto && q.length > 0) {
+        continueWithRandomSongs();
+      } else {
+        setIsPlaying(false);
+      }
       return;
     }
     if (rep === "one" && nextIdx === idx) {
@@ -173,7 +214,7 @@ export function PlayerProvider({ children }) {
     }
     setCurrentIndex(nextIdx);
     loadAndPlaySong(q[nextIdx]);
-  }, [loadAndPlaySong]);
+  }, [loadAndPlaySong, continueWithRandomSongs]);
 
   const playPrevTrack = useCallback(() => {
     const audio = audioRef.current;
@@ -260,6 +301,14 @@ export function PlayerProvider({ children }) {
 
   const cycleRepeat = useCallback(() => {
     setRepeatMode((prev) => (prev === "off" ? "all" : prev === "all" ? "one" : "off"));
+  }, []);
+
+  const toggleAutoplayRandom = useCallback(() => {
+    setAutoplayRandom((prev) => {
+      const next = !prev;
+      localStorage.setItem("wv_autoplay", String(next));
+      return next;
+    });
   }, []);
 
   const addToQueue = useCallback((song) => {
@@ -359,7 +408,8 @@ export function PlayerProvider({ children }) {
     };
     const onPause = () => setIsPlaying(false);
     const onEnded = () => {
-      const { queue: q, currentIndex: idx, repeatMode: rep } = stateRef.current;
+      const { queue: q, currentIndex: idx, repeatMode: rep, autoplayRandom: auto } =
+        stateRef.current;
       const finishedSong = q[idx];
       if (finishedSong) {
         api.recordHistory(finishedSong.id, true).catch(() => {});
@@ -373,6 +423,8 @@ export function PlayerProvider({ children }) {
       if (nextIdx !== -1) {
         setCurrentIndex(nextIdx);
         loadAndPlaySong(q[nextIdx]);
+      } else if (auto && q.length > 0) {
+        continueWithRandomSongs();
       } else {
         setIsPlaying(false);
       }
@@ -430,7 +482,7 @@ export function PlayerProvider({ children }) {
       audio.removeEventListener("ended", onEnded);
       audio.removeEventListener("error", onError);
     };
-  }, [loadAndPlaySong]);
+  }, [loadAndPlaySong, continueWithRandomSongs]);
 
   // Sync OS / mobile notification center & lock-screen controls via Media Session API
   useEffect(() => {
@@ -562,6 +614,8 @@ export function PlayerProvider({ children }) {
         muted,
         shuffle,
         repeatMode,
+        autoplayRandom,
+        toggleAutoplayRandom,
         queueOpen,
         setQueueOpen,
         playerError,

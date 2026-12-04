@@ -1,4 +1,4 @@
-import { Trash2, X } from "lucide-react";
+import { Infinity as InfinityIcon, Trash2, X } from "lucide-react";
 import { usePlayer } from "../context/PlayerContext";
 
 export function QueueDrawer() {
@@ -7,6 +7,8 @@ export function QueueDrawer() {
     currentIndex,
     queueOpen,
     setQueueOpen,
+    autoplayRandom,
+    toggleAutoplayRandom,
     jumpToQueueIndex,
     removeFromQueue,
     clearQueue,
@@ -18,7 +20,23 @@ export function QueueDrawer() {
     <aside className="queue-drawer" aria-label="Playback queue">
       <div className="queue-header">
         <strong style={{ fontSize: 14 }}>Play Queue ({queue.length})</strong>
-        <div style={{ display: "flex", gap: 6 }}>
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <button
+            type="button"
+            className="btn-secondary"
+            aria-pressed={autoplayRandom}
+            title="Play random library songs when queue ends"
+            style={{
+              padding: "4px 10px",
+              fontSize: 12,
+              borderColor: autoplayRandom ? "var(--accent)" : undefined,
+              color: autoplayRandom ? "var(--accent)" : undefined,
+            }}
+            onClick={toggleAutoplayRandom}
+          >
+            <InfinityIcon size={13} />
+            Autoplay
+          </button>
           {queue.length > 0 && (
             <button
               type="button"

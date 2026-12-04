@@ -46,6 +46,19 @@ async def test_library_pagination_stats_and_system_endpoints(test_settings: Sett
             recent = (await client.get("/api/library/recently-added?limit=4")).json()
             assert len(recent) == 4
 
+            rand_subset = (
+                await client.get("/api/library/random?limit=5&exclude_ids=1,2,3&last_song_id=3")
+            ).json()
+            assert len(rand_subset) == 4
+            assert {s["id"] for s in rand_subset}.isdisjoint({1, 2, 3})
+
+            # When all IDs are excluded, falls back avoiding last_song_id
+            rand_wrap = (
+                await client.get("/api/library/random?limit=3&exclude_ids=1,2,3,4,5,6,7&last_song_id=7")
+            ).json()
+            assert len(rand_wrap) == 3
+            assert all(s["id"] != 7 for s in rand_wrap)
+
             stats = (await client.get("/api/library/stats")).json()
             assert stats["available_songs"] == 7
             assert stats["total_duration_seconds"] == 7 * 180

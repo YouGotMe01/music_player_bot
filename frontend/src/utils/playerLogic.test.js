@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  appendRandomSongsToQueue,
   buildMediaMetadataPayload,
   buildShuffledQueueKeepingFirst,
   getNextTrackIndex,
@@ -61,4 +62,17 @@ test("buildMediaMetadataPayload uses track artwork or fallback icon", () => {
     "https://music.example.com"
   );
   assert.equal(withoutArt.artwork[0].src, "https://music.example.com/icon-192.png");
+});
+
+test("appendRandomSongsToQueue appends tracks and bounds old history", () => {
+  const { queue, firstNewIndex } = appendRandomSongsToQueue(
+    [{ id: 1 }, { id: 2 }, { id: 3 }],
+    [{ id: 4 }, { id: 5 }],
+    2
+  );
+  assert.deepEqual(
+    queue.map((t) => t.id),
+    [2, 3, 4, 5]
+  );
+  assert.equal(firstNewIndex, 2);
 });

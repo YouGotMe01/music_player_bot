@@ -53,6 +53,16 @@ export const api = {
     request(`/api/library?sort=${encodeURIComponent(sort)}&limit=${limit}&offset=${offset}`),
   getRecentlyAdded: (limit = 16) =>
     request(`/api/library/recently-added?limit=${limit}`),
+  getRandomSongs: ({ limit = 10, excludeIds = [], lastSongId = null } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (excludeIds.length > 0) {
+      params.set("exclude_ids", excludeIds.slice(-200).join(","));
+    }
+    if (lastSongId !== null && lastSongId !== undefined) {
+      params.set("last_song_id", String(lastSongId));
+    }
+    return request(`/api/library/random?${params.toString()}`);
+  },
   getLibraryStats: () => request("/api/library/stats"),
   triggerSync: ({ fullRescan = false, wait = false } = {}) =>
     request(`/api/library/sync?wait=${wait}`, {

@@ -76,6 +76,46 @@ async def get_recently_added(
     return [song_to_out(s, fav_ids) for s in rows]
 
 
+@router.get("/random", response_model=list[SongOut])
+async def get_random_songs(
+    limit: int = Query(default=10, ge=1, le=50),
+    exclude_ids: Optional[str] = Query(default=None),
+    last_song_id: Optional[int] = Query(default=None),
+    session: AsyncSession = Depends(get_db),
+):
+    excluded: list[int] = []
+    if exclude_ids:
+        for part in exclude_ids.split(","):
+            part = part.strip()
+            if part.isdigit():
+                excluded.append(int(part))
+                if len(excluded) >= 200:
+                    break
+
+    stmt = select(Song).where(Song.is_available.is_(True))
+    if excluded:
+        stmt = stmt.where(Song.id.notin_(excluded))
+    rows = (await session.execute(stmt.order_by(func.random()).limit(limit))).scalars().all()
+
+    # If the user has cycled through all songs in exclude_ids, pick randomly excluding only last_song_id
+    if not rows:
+        fallback = select(Song).where(Song.is_available.is_(True))
+        if last_song_id is not None:
+            fallback = fallback.where(Song.id != last_song_id)
+        rows = (await session.execute(fallback.order_by(func.random()).limit(limit))).scalars().all()
+
+    # Final fallback if library has only 1 track total
+    if not rows:
+        rows = (
+            await session.execute(
+                select(Song).where(Song.is_available.is_(True)).order_by(func.random()).limit(limit)
+            )
+        ).scalars().all()
+
+    fav_ids = await get_favorite_song_ids(session, (s.id for s in rows))
+    return [song_to_out(s, fav_ids) for s in rows]
+
+
 @router.get("/stats", response_model=LibraryStatsResponse)
 async def get_library_stats(session: AsyncSession = Depends(get_db)):
     total_songs = await session.scalar(select(func.count(Song.id))) or 0

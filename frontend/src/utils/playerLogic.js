@@ -73,3 +73,17 @@ export function buildMediaMetadataPayload(song, origin = "") {
     artwork,
   };
 }
+
+export function appendRandomSongsToQueue(queue, randomSongs, maxHistoryKeep = 50) {
+  if (!randomSongs || randomSongs.length === 0) {
+    return { queue, firstNewIndex: -1 };
+  }
+  // Keep recent queue tail bounded so endless autoplay never leaks DOM/memory
+  const trimmed =
+    queue.length > maxHistoryKeep ? queue.slice(queue.length - maxHistoryKeep) : [...queue];
+  const firstNewIndex = trimmed.length;
+  return {
+    queue: [...trimmed, ...randomSongs],
+    firstNewIndex,
+  };
+}
