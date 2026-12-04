@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import dataclass, field
 import logging
 from pathlib import Path
@@ -158,6 +159,50 @@ class PyroforkTelegramClient:
         has_auth = bool(self.settings.telegram_session_string or self.settings.bot_token)
         return has_api and has_auth
 
+    def _create_clients(self, session_dir: Path, alt_port: bool) -> None:
+        from pyrogram import Client  # Provided by pyrofork
+
+        common_kwargs = {
+            "api_id": self.settings.api_id,
+            "api_hash": self.settings.api_hash,
+            "proxy": self.settings.parsed_proxy,
+            "alt_port": alt_port,
+            "ipv6": self.settings.telegram_ipv6,
+            "sleep_threshold": 15,
+        }
+
+        self._bot_helper = None
+        if self.settings.telegram_session_string:
+            self._mode = "user"
+            self._client = Client(
+                name="music_user_session",
+                session_string=self.settings.telegram_session_string,
+                in_memory=True,
+                no_updates=True,
+                **common_kwargs,
+            )
+            if self.settings.bot_token:
+                self._bot_helper = Client(
+                    name="music_bot_ui_helper",
+                    bot_token=self.settings.bot_token,
+                    in_memory=True,
+                    no_updates=False,
+                    **common_kwargs,
+                )
+                self._register_bot_command_handlers(self._bot_helper)
+        else:
+            self._mode = "bot"
+            self._client = Client(
+                name="music_bot_session",
+                bot_token=self.settings.bot_token,
+                workdir=str(session_dir),
+                no_updates=False,
+                skip_updates=False,
+                **common_kwargs,
+            )
+            self._register_bot_peer_handler(self._client)
+            self._register_bot_command_handlers(self._client)
+
     async def start(self) -> None:
         async with self._lock:
             if self._connected and self._client is not None:
@@ -168,77 +213,57 @@ class PyroforkTelegramClient:
                 logger.info("Telegram credentials not configured; running in offline/unconfigured mode.")
                 return
 
-            from pyrogram import Client  # Provided by pyrofork
-
             session_dir = self.settings.cache_dir_path.resolve() / "session"
             session_dir.mkdir(parents=True, exist_ok=True)
 
-            proxy_cfg = self.settings.parsed_proxy
-            common_kwargs = {
-                "api_id": self.settings.api_id,
-                "api_hash": self.settings.api_hash,
-                "proxy": proxy_cfg,
-                "alt_port": self.settings.telegram_alt_port,
-                "ipv6": self.settings.telegram_ipv6,
-                "sleep_threshold": 15,
-            }
-
-            if self.settings.telegram_session_string:
-                self._mode = "user"
-                self._client = Client(
-                    name="music_user_session",
-                    session_string=self.settings.telegram_session_string,
-                    in_memory=True,
-                    no_updates=True,
-                    **common_kwargs,
-                )
-                if self.settings.bot_token:
-                    self._bot_helper = Client(
-                        name="music_bot_ui_helper",
-                        bot_token=self.settings.bot_token,
-                        in_memory=True,
-                        no_updates=False,
-                        **common_kwargs,
+            alt_port = self.settings.telegram_alt_port
+            while True:
+                self._create_clients(session_dir, alt_port=alt_port)
+                try:
+                    await self._client.start()
+                    me = await self._client.get_me()
+                    self._account_name = getattr(me, "first_name", None) or "Telegram"
+                    self._username = getattr(me, "username", None)
+                    self._connected = True
+                    self._last_error = None
+                    if self._mode == "user":
+                        await self._warmup_user_peers()
+                        if self._bot_helper is not None:
+                            await self._bot_helper.start()
+                            await self._configure_bot_menu(self._bot_helper)
+                    else:
+                        await self._configure_bot_menu(self._client)
+                    logger.info(
+                        "Connected to Telegram (%s mode, alt_port=%s) as %s",
+                        self._mode,
+                        alt_port,
+                        self._username or self._account_name,
                     )
-                    self._register_bot_command_handlers(self._bot_helper)
-            else:
-                self._mode = "bot"
-                self._client = Client(
-                    name="music_bot_session",
-                    bot_token=self.settings.bot_token,
-                    workdir=str(session_dir),
-                    no_updates=False,
-                    skip_updates=False,
-                    **common_kwargs,
-                )
-                self._register_bot_peer_handler(self._client)
-                self._register_bot_command_handlers(self._client)
-
-            try:
-                await self._client.start()
-                me = await self._client.get_me()
-                self._account_name = getattr(me, "first_name", None) or "Telegram"
-                self._username = getattr(me, "username", None)
-                self._connected = True
-                self._last_error = None
-                if self._mode == "user":
-                    await self._warmup_user_peers()
-                    if self._bot_helper is not None:
-                        await self._bot_helper.start()
-                        await self._configure_bot_menu(self._bot_helper)
-                else:
-                    await self._configure_bot_menu(self._client)
-                logger.info(
-                    "Connected to Telegram (%s mode) as %s",
-                    self._mode,
-                    self._username or self._account_name,
-                )
-            except Exception as exc:
-                self._connected = False
-                self._last_error = str(exc)
-                logger.exception("Failed to connect to Telegram: %s", exc)
-                self._client = None
-                self._bot_helper = None
+                    return
+                except KeyError as exc:
+                    if exc.args == (0,) and not alt_port:
+                        logger.warning(
+                            "MTProto port 443 handshake failed (KeyError: 0); retrying with alt_port=True (port 5222)..."
+                        )
+                        with suppress(Exception):
+                            await self._client.disconnect()
+                        alt_port = True
+                        self._client = None
+                        self._bot_helper = None
+                        continue
+                    self._connected = False
+                    self._last_error = str(exc)
+                    logger.exception("Failed to connect to Telegram: %s", exc)
+                    self._client = None
+                    self._bot_helper = None
+                    return
+                except Exception as exc:
+                    self._connected = False
+                    self._last_error = str(exc)
+                    logger.exception("Failed to connect to Telegram: %s", exc)
+                    self._client = None
+                    self._bot_helper = None
+                    return
 
     def _register_bot_peer_handler(self, client) -> None:
         """Capture channel peer access hashes & message IDs from incoming bot updates."""
