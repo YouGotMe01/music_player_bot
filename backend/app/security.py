@@ -31,14 +31,15 @@ def hash_password(password: str) -> str:
         p=_SCRYPT_P,
         dklen=32,
     )
-    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt.hex()}${dk.hex()}"
+    return f"scrypt:{_SCRYPT_N}:{_SCRYPT_R}:{_SCRYPT_P}:{salt.hex()}:{dk.hex()}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    """Verify a password against a stored scrypt hash."""
+    """Verify a password against a stored scrypt hash (colon or dollar delimited)."""
     if not stored_hash or not password:
         return False
-    parts = stored_hash.split("$")
+    sep = ":" if stored_hash.startswith("scrypt:") else "$"
+    parts = stored_hash.split(sep)
     if len(parts) != 6 or parts[0] != "scrypt":
         return False
     try:

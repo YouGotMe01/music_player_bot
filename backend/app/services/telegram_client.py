@@ -280,8 +280,15 @@ class PyroforkTelegramClient:
                 if str(chat.id).startswith("-100"):
                     discovered_chat = chat
 
-            fwd_chat = getattr(msg, "forward_from_chat", None)
-            fwd_mid = getattr(msg, "forward_from_message_id", None)
+            fwd_origin = getattr(msg, "forward_origin", None)
+            if fwd_origin is not None:
+                fwd_chat = getattr(fwd_origin, "chat", None) or getattr(
+                    fwd_origin, "sender_chat", None
+                )
+                fwd_mid = getattr(fwd_origin, "message_id", None)
+            else:
+                fwd_chat = getattr(msg, "forward_from_chat", None)
+                fwd_mid = getattr(msg, "forward_from_message_id", None)
             if fwd_chat and getattr(fwd_chat, "id", None):
                 discovered_chat = fwd_chat
                 if fwd_mid and fwd_mid > self._known_latest_ids.get(fwd_chat.id, 0):

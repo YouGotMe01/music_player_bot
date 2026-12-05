@@ -10,10 +10,14 @@ from tests.conftest import MockTelegramProvider
 
 def test_password_hashing_and_verification():
     hashed = hash_password("MyStrongPass!2026")
-    assert hashed.startswith("scrypt$")
+    assert hashed.startswith("scrypt:")
+    assert "$" not in hashed
     assert verify_password("MyStrongPass!2026", hashed) is True
     assert verify_password("wrong-password", hashed) is False
     assert verify_password("anything", "invalid-format") is False
+    # Legacy $-delimited hash compatibility
+    legacy = hashed.replace(":", "$")
+    assert verify_password("MyStrongPass!2026", legacy) is True
 
 
 async def test_login_logout_protected_endpoints_and_rate_limit(test_settings: Settings):

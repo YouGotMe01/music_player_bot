@@ -13,8 +13,8 @@ services:
       FRONTEND_DIST_DIR: /app/frontend/dist
     volumes:
       - ./data:/app/data
-    expose:
-      - "8000"
+    ports:
+      - "${APP_PORT:-8000}:8000"
     deploy:
       resources:
         limits:
