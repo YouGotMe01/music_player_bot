@@ -56,7 +56,8 @@ Fill in `.env`:
 ### 3. Start the Application
 
 ```bash
-mkdir -p data/cache
+mkdir -p data/cache/artwork data/cache/session
+sudo chown -R 10001:10001 data
 docker compose up -d --build
 ```
 

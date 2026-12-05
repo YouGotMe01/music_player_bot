@@ -6,21 +6,30 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Lightweight Python 3.12 runtime
+# Stage 2: Build Python virtualenv (includes gcc only in builder so wheels compile on any arch)
+FROM python:3.12-slim AS python-builder
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+COPY backend/requirements.txt /build/requirements.txt
+RUN grep -vE '^\s*(#|$|pytest)' /build/requirements.txt > /build/requirements.prod.txt \
+    && pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r /build/requirements.prod.txt
+
+# Stage 3: Lightweight Python 3.12 runtime
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH=/app/backend \
     FRONTEND_DIST_DIR=/app/frontend/dist
 
 WORKDIR /app
 
-# Install runtime Python dependencies (exclude test-only packages)
-COPY backend/requirements.txt /app/backend/requirements.txt
-RUN pip install --no-cache-dir \
-    $(grep -vE '^(#|pytest)' /app/backend/requirements.txt)
-
+COPY --from=python-builder /opt/venv /opt/venv
 COPY backend/app /app/backend/app
 COPY backend/scripts /app/backend/scripts
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
@@ -28,7 +37,7 @@ COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 # Non-root user owning persistent /app/data mount point
 RUN groupadd --gid 10001 appgroup \
     && useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser \
-    && mkdir -p /app/data/cache /app/data/cache/artwork \
+    && mkdir -p /app/data/cache /app/data/cache/artwork /app/data/cache/session \
     && chown -R appuser:appgroup /app
 
 USER appuser
