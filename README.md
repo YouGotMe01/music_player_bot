@@ -99,6 +99,23 @@ git pull
 docker compose up -d --build
 ```
 
+### Mobile VPS Control & Deploy (GitHub Actions + InstaBox)
+
+To start, rebuild, check status, or pause/stop your InstaBox VPS directly from the GitHub mobile app (avoiding hitting the 8-hour continuous run cooldown):
+
+1. Generate an API key (`ibk_...`) at <https://dashboard.instabox.sh/api-keys>.
+2. In your GitHub repository **Settings → Secrets and variables → Actions**:
+   - Add **Secret**: `INSTABOX_API_KEY` = `ibk_...`
+   - Add **Variable**: `INSTABOX_BOX` = your InstaBox box name or ID (e.g. `shiny-breeze-6972`)
+   - *(Optional Variable)*: `VPS_APP_DIR` = path to the repo on the VPS (defaults to `~/music_player_bot`)
+3. In `.env` on the VPS, set `KEEPALIVE_INTERVAL_MINUTES=0` (and leave `ENABLE_KEEPALIVE_CRON` unset) so the box auto-pauses after 30 min idle if you forget to turn it off, instead of burning 8 hours nonstop.
+4. From GitHub **Actions → VPS Control & Deploy → Run workflow**, choose:
+   - `start`: Wake/resume the VPS and ensure Docker containers are running.
+   - `deploy`: Wake/resume, `git pull`, rebuild containers (`docker compose up -d --build`), and verify `/api/health`.
+   - `suspend`: Pause the VPS immediately when done listening (keeps memory/containers, resumes fast, zero cooldown).
+   - `stop`: Power off the VPS cleanly (keeps `/data` disks, zero cooldown).
+   - `status`: Check state and timers without waking a paused box.
+
 ### Viewing Logs
 
 ```bash

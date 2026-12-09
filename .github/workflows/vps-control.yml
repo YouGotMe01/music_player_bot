@@ -1,0 +1,280 @@
+name: VPS Control & Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Action to run on the VPS
+        required: true
+        type: choice
+        default: start
+        options:
+          - start
+          - deploy
+          - suspend
+          - stop
+          - status
+      branch:
+        description: Git branch to pull on deploy
+        required: false
+        type: string
+        default: main
+
+concurrency:
+  group: vps-control
+  cancel-in-progress: false
+
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    env:
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_BOX: ${{ vars.INSTABOX_BOX || secrets.INSTABOX_BOX }}
+      VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '~/music_player_bot' }}
+      ACTION: ${{ inputs.action }}
+      DEPLOY_BRANCH: ${{ inputs.branch }}
+      INSTABOX_NO_UPDATE_CHECK: "1"
+      INSTABOX_QUIET: "1"
+    steps:
+      - name: Validate configuration
+        run: |
+          if [ -z "$INSTABOX_API_KEY" ]; then
+            echo "::error::Missing INSTABOX_API_KEY repository secret. Create an API key at dashboard.instabox.sh/api-keys and add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ -z "$INSTABOX_BOX" ]; then
+            echo "::error::Missing INSTABOX_BOX repository variable or secret. Add your InstaBox box name or ID (e.g. shiny-breeze-6972) in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if ! [[ "$DEPLOY_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::Invalid branch name: $DEPLOY_BRANCH"
+            exit 1
+          fi
+
+      - name: Install InstaBox CLI
+        run: npm install -g instabox --no-fund --no-audit
+
+      - name: Execute VPS action
+        run: |
+          set -euo pipefail
+
+          get_box_json() {
+            instabox get "$INSTABOX_BOX" --json
+          }
+
+          get_state() {
+            printf '%s' "$1" | jq -r '.state // .status // "unknown"'
+          }
+
+          wait_stable() {
+            local json state
+            for _ in $(seq 1 24); do
+              json=$(get_box_json)
+              state=$(get_state "$json")
+              case "$state" in
+                starting|resuming|stopping|suspending|creating)
+                  echo "Waiting for transitional state ($state)..."
+                  sleep 5
+                  ;;
+                *)
+                  printf '%s' "$json"
+                  return 0
+                  ;;
+              esac
+            done
+            get_box_json
+          }
+
+          check_cooldown() {
+            local json="$1"
+            local cooldown now_epoch cooldown_epoch wait_min
+            cooldown=$(printf '%s' "$json" | jq -r '.cooldownUntil // empty')
+            if [ -n "$cooldown" ]; then
+              now_epoch=$(date -u +%s)
+              if cooldown_epoch=$(date -u -d "$cooldown" +%s 2>/dev/null) && [ "$cooldown_epoch" -gt "$now_epoch" ]; then
+                wait_min=$(( (cooldown_epoch - now_epoch + 59) / 60 ))
+                echo "::error::Sandbox is in cooldown until $cooldown (~${wait_min} min remaining). Try again after cooldown ends."
+                exit 1
+              fi
+            fi
+          }
+
+          ensure_running() {
+            local json state
+            json=$(wait_stable)
+            state=$(get_state "$json")
+            echo "Current state before boot: $state"
+
+            case "$state" in
+              running)
+                echo "Sandbox is already running."
+                ;;
+              paused|suspended)
+                check_cooldown "$json"
+                echo "Resuming sandbox..."
+                if ! instabox resume "$INSTABOX_BOX"; then
+                  echo "resume failed; trying wake/start..."
+                  instabox wake "$INSTABOX_BOX" || instabox start "$INSTABOX_BOX"
+                fi
+                ;;
+              stopped)
+                check_cooldown "$json"
+                echo "Starting sandbox..."
+                instabox start "$INSTABOX_BOX"
+                ;;
+              *)
+                check_cooldown "$json"
+                echo "::error::Cannot boot sandbox from state: $state"
+                exit 1
+                ;;
+            esac
+          }
+
+          start_or_deploy() {
+            local pull_first="$1"
+            local timeout_sec="$2"
+            ensure_running
+            instabox exec \
+              --timeout "$timeout_sec" \
+              --stream \
+              --env "VPS_APP_DIR=$VPS_APP_DIR" \
+              --env "DEPLOY_BRANCH=$DEPLOY_BRANCH" \
+              --env "PULL_FIRST=$pull_first" \
+              "$INSTABOX_BOX" -- '
+                set -euo pipefail
+                APP_DIR="${VPS_APP_DIR/#\~/$HOME}"
+                cd "$APP_DIR"
+                if [ "$PULL_FIRST" = "true" ]; then
+                  git fetch origin "$DEPLOY_BRANCH"
+                  CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+                  if [ "$CURRENT_BRANCH" != "$DEPLOY_BRANCH" ]; then
+                    git checkout "$DEPLOY_BRANCH"
+                  fi
+                  if ! git pull --ff-only origin "$DEPLOY_BRANCH"; then
+                    git status --short
+                    exit 1
+                  fi
+                fi
+                if [ ! -f .env ]; then
+                  echo "::error::Missing .env file in $APP_DIR"
+                  exit 1
+                fi
+                if [ ! -d data/cache/artwork ] || [ ! -d data/cache/session ]; then
+                  mkdir -p data/cache/artwork data/cache/session
+                  sudo chown -R 10001:10001 data
+                fi
+                if [ "$PULL_FIRST" = "true" ]; then
+                  docker compose up -d --build
+                  TRIES=30
+                else
+                  docker compose up -d
+                  TRIES=20
+                fi
+                PORT=$(awk -F= '/^APP_PORT=/{v=$2} END{gsub(/[\047" \t\r]/,"",v); print v}' .env 2>/dev/null || true)
+                PORT="${PORT:-8000}"
+                for _ in $(seq 1 "$TRIES"); do
+                  if curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null; then
+                    echo "Service healthy on port ${PORT}."
+                    docker compose ps
+                    exit 0
+                  fi
+                  sleep 2
+                done
+                docker compose logs --tail=50 app
+                exit 1
+              '
+          }
+
+          case "$ACTION" in
+            start)
+              start_or_deploy false 180
+              ;;
+
+            deploy)
+              start_or_deploy true 600
+              ;;
+
+            suspend)
+              BOX_JSON=$(wait_stable)
+              STATE=$(get_state "$BOX_JSON")
+              echo "Current state: $STATE"
+              case "$STATE" in
+                running)
+                  instabox suspend "$INSTABOX_BOX"
+                  echo "Sandbox suspended (memory & containers preserved, cooldown cleared)."
+                  ;;
+                paused|suspended)
+                  echo "Sandbox is already paused ($STATE)."
+                  ;;
+                stopped)
+                  echo "Sandbox is already stopped."
+                  ;;
+                *)
+                  echo "::error::Unexpected state for suspend: $STATE"
+                  exit 1
+                  ;;
+              esac
+              ;;
+
+            stop)
+              BOX_JSON=$(wait_stable)
+              STATE=$(get_state "$BOX_JSON")
+              echo "Current state: $STATE"
+              case "$STATE" in
+                running)
+                  instabox stop "$INSTABOX_BOX"
+                  echo "Sandbox stopped (disks kept, cooldown cleared)."
+                  ;;
+                paused|suspended)
+                  instabox stop --discard-memory "$INSTABOX_BOX"
+                  echo "Paused sandbox stopped (memory discarded, disks kept)."
+                  ;;
+                stopped)
+                  echo "Sandbox is already stopped."
+                  ;;
+                *)
+                  echo "::error::Unexpected state for stop: $STATE"
+                  exit 1
+                  ;;
+              esac
+              ;;
+
+            status)
+              BOX_JSON=$(get_box_json)
+              printf '%s\n' "$BOX_JSON" | jq '{id, name, state: (.state // .status), runStartedAt, maxRunMinutes, autoSuspendAfterSeconds, cooldownUntil}'
+              ;;
+
+            *)
+              echo "::error::Unsupported action: $ACTION"
+              exit 1
+              ;;
+          esac
+
+          FINAL_JSON=$(get_box_json)
+          FINAL_STATE=$(get_state "$FINAL_JSON")
+          BOX_NAME=$(printf '%s' "$FINAL_JSON" | jq -r '.name // empty')
+          RUN_STARTED=$(printf '%s' "$FINAL_JSON" | jq -r '.runStartedAt // "n/a"')
+          MAX_RUN=$(printf '%s' "$FINAL_JSON" | jq -r '.maxRunMinutes // "n/a"')
+          COOLDOWN=$(printf '%s' "$FINAL_JSON" | jq -r '.cooldownUntil // "none"')
+          PORTS_MD=""
+          if [ "$FINAL_STATE" = "running" ]; then
+            PORTS_MD=$(instabox port ls "$INSTABOX_BOX" --json 2>/dev/null | jq -r '([.. | .url? // empty] | unique)[]' || true)
+          fi
+
+          {
+            echo "### VPS Control Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Action | \`$ACTION\` |"
+            echo "| Box | \`${BOX_NAME:-$INSTABOX_BOX}\` |"
+            echo "| Final State | \`$FINAL_STATE\` |"
+            echo "| Run Started | \`$RUN_STARTED\` |"
+            echo "| Max Run (min) | \`$MAX_RUN\` |"
+            echo "| Cooldown Until | \`$COOLDOWN\` |"
+            if [ -n "$PORTS_MD" ]; then
+              echo ""
+              echo "**Published URLs:**"
+              printf '%s\n' "$PORTS_MD" | sed 's/^/- /'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
