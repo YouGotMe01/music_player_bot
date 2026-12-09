@@ -32,7 +32,7 @@ jobs:
       INSTABOX_BOX: ${{ vars.INSTABOX_BOX || secrets.INSTABOX_BOX }}
       VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '~/music_player_bot' }}
       ACTION: ${{ inputs.action }}
-      DEPLOY_BRANCH: ${{ inputs.branch }}
+      DEPLOY_BRANCH: ${{ inputs.branch || 'main' }}
       INSTABOX_NO_UPDATE_CHECK: "1"
       INSTABOX_QUIET: "1"
     steps:
@@ -133,56 +133,58 @@ jobs:
           start_or_deploy() {
             local pull_first="$1"
             local timeout_sec="$2"
+            local remote_script
             ensure_running
+            read -r -d '' remote_script << 'REMOTE_EOF' || true
+          set -euo pipefail
+          APP_DIR="${VPS_APP_DIR/#\~/$HOME}"
+          cd "$APP_DIR"
+          if [ "$PULL_FIRST" = "true" ]; then
+            git fetch origin "$DEPLOY_BRANCH"
+            CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+            if [ "$CURRENT_BRANCH" != "$DEPLOY_BRANCH" ]; then
+              git checkout "$DEPLOY_BRANCH"
+            fi
+            if ! git pull --ff-only origin "$DEPLOY_BRANCH"; then
+              git status --short
+              exit 1
+            fi
+          fi
+          if [ ! -f .env ]; then
+            echo "::error::Missing .env file in $APP_DIR"
+            exit 1
+          fi
+          if [ ! -d data/cache/artwork ] || [ ! -d data/cache/session ]; then
+            mkdir -p data/cache/artwork data/cache/session
+            sudo chown -R 10001:10001 data
+          fi
+          if [ "$PULL_FIRST" = "true" ]; then
+            docker compose up -d --build
+            TRIES=30
+          else
+            docker compose up -d
+            TRIES=20
+          fi
+          PORT=$(awk -F= '/^APP_PORT=/{v=$2} END{gsub(/[\047" \t\r]/,"",v); print v}' .env 2>/dev/null || true)
+          PORT="${PORT:-8000}"
+          for _ in $(seq 1 "$TRIES"); do
+            if curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null; then
+              echo "Service healthy on port ${PORT}."
+              docker compose ps
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs --tail=50 app || true
+          exit 1
+          REMOTE_EOF
             instabox exec \
               --timeout "$timeout_sec" \
               --stream \
               --env "VPS_APP_DIR=$VPS_APP_DIR" \
               --env "DEPLOY_BRANCH=$DEPLOY_BRANCH" \
               --env "PULL_FIRST=$pull_first" \
-              "$INSTABOX_BOX" -- '
-                set -euo pipefail
-                APP_DIR="${VPS_APP_DIR/#\~/$HOME}"
-                cd "$APP_DIR"
-                if [ "$PULL_FIRST" = "true" ]; then
-                  git fetch origin "$DEPLOY_BRANCH"
-                  CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-                  if [ "$CURRENT_BRANCH" != "$DEPLOY_BRANCH" ]; then
-                    git checkout "$DEPLOY_BRANCH"
-                  fi
-                  if ! git pull --ff-only origin "$DEPLOY_BRANCH"; then
-                    git status --short
-                    exit 1
-                  fi
-                fi
-                if [ ! -f .env ]; then
-                  echo "::error::Missing .env file in $APP_DIR"
-                  exit 1
-                fi
-                if [ ! -d data/cache/artwork ] || [ ! -d data/cache/session ]; then
-                  mkdir -p data/cache/artwork data/cache/session
-                  sudo chown -R 10001:10001 data
-                fi
-                if [ "$PULL_FIRST" = "true" ]; then
-                  docker compose up -d --build
-                  TRIES=30
-                else
-                  docker compose up -d
-                  TRIES=20
-                fi
-                PORT=$(awk -F= '/^APP_PORT=/{v=$2} END{gsub(/[\047" \t\r]/,"",v); print v}' .env 2>/dev/null || true)
-                PORT="${PORT:-8000}"
-                for _ in $(seq 1 "$TRIES"); do
-                  if curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null; then
-                    echo "Service healthy on port ${PORT}."
-                    docker compose ps
-                    exit 0
-                  fi
-                  sleep 2
-                done
-                docker compose logs --tail=50 app
-                exit 1
-              '
+              "$INSTABOX_BOX" -- "$remote_script"
           }
 
           case "$ACTION" in
