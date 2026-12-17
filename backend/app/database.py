@@ -107,6 +107,10 @@ async def _migrate_legacy_columns(conn) -> None:
         await conn.execute(text("ALTER TABLE playlists ADD COLUMN last_played_at DATETIME"))
     if col_names and "auto_key" not in col_names:
         await conn.execute(text("ALTER TABLE playlists ADD COLUMN auto_key VARCHAR(255)"))
+    if col_names and "is_favorite" not in col_names:
+        await conn.execute(
+            text("ALTER TABLE playlists ADD COLUMN is_favorite BOOLEAN NOT NULL DEFAULT 0")
+        )
     await conn.execute(
         text("CREATE INDEX IF NOT EXISTS ix_playlists_last_played ON playlists (last_played_at)")
     )

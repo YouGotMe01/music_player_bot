@@ -105,17 +105,24 @@ export const api = {
     request(`/api/playlists/${playlistId}/duplicate`, { method: "POST" }),
   markPlaylistPlayed: (playlistId) =>
     request(`/api/playlists/${playlistId}/played`, { method: "POST" }),
+  favoritePlaylist: (playlistId) =>
+    request(`/api/playlists/${playlistId}/favorite`, { method: "POST" }),
+  unfavoritePlaylist: (playlistId) =>
+    request(`/api/playlists/${playlistId}/favorite`, { method: "DELETE" }),
 
   // Favorites
   getFavorites: () => request("/api/favorites"),
   addFavorite: (songId) => request(`/api/favorites/${songId}`, { method: "POST" }),
   removeFavorite: (songId) => request(`/api/favorites/${songId}`, { method: "DELETE" }),
 
-  // History
+  // History & Playback State
   getHistory: ({ limit = 25, unique = false } = {}) =>
     request(`/api/history?limit=${limit}&unique=${unique}`),
   recordHistory: (songId, completed = false) =>
     request("/api/history", { method: "POST", body: { song_id: songId, completed } }),
+  getPlaybackState: () => request("/api/history/state"),
+  savePlaybackState: (state) =>
+    request("/api/history/state", { method: "PUT", body: state }),
 
   // System
   getSystemStatus: () => request("/api/system/status"),

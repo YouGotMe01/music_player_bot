@@ -5,6 +5,7 @@ export function QueueDrawer() {
   const {
     queue,
     currentIndex,
+    playbackContext,
     queueOpen,
     setQueueOpen,
     autoplayRandom,
@@ -19,7 +20,23 @@ export function QueueDrawer() {
   return (
     <aside className="queue-drawer" aria-label="Playback queue">
       <div className="queue-header">
-        <strong style={{ fontSize: 14 }}>Play Queue ({queue.length})</strong>
+        <div style={{ minWidth: 0 }}>
+          <strong style={{ fontSize: 14, display: "block" }}>Play Queue ({queue.length})</strong>
+          {playbackContext?.name && queue.length > 0 && (
+            <span
+              style={{
+                fontSize: 11,
+                color: "var(--text-secondary)",
+                display: "block",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              From {playbackContext.name}
+            </span>
+          )}
+        </div>
         <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
           <button
             type="button"

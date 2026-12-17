@@ -1,7 +1,7 @@
 """Pydantic schemas for REST API requests and responses."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -98,6 +98,7 @@ class PlaylistOut(BaseModel):
     name: str
     description: str
     auto_key: Optional[str] = None
+    is_favorite: bool = False
     song_count: int = 0
     cover_song_id: Optional[int] = None
     last_played_at: Optional[datetime] = None
@@ -131,6 +132,31 @@ class HistoryEntryOut(BaseModel):
     played_at: datetime
     completed: bool
     song: SongOut
+
+
+class PlaybackStateUpdateRequest(BaseModel):
+    queue_song_ids: List[int] = Field(default_factory=list, max_length=500)
+    original_queue_song_ids: List[int] = Field(default_factory=list, max_length=500)
+    current_index: int = Field(default=-1, ge=-1)
+    current_song_id: Optional[int] = None
+    position_seconds: float = Field(default=0.0, ge=0.0)
+    shuffle: bool = False
+    repeat_mode: Literal["off", "all", "one"] = "off"
+    context_playlist_id: Optional[int] = None
+    context_name: Optional[str] = Field(default=None, max_length=255)
+    cleared: bool = False
+
+
+class PlaybackStateOut(BaseModel):
+    queue: List[SongOut] = Field(default_factory=list)
+    original_queue: List[SongOut] = Field(default_factory=list)
+    current_index: int = -1
+    position_seconds: float = 0.0
+    shuffle: bool = False
+    repeat_mode: Literal["off", "all", "one"] = "off"
+    context_playlist_id: Optional[int] = None
+    context_name: Optional[str] = None
+    updated_at: Optional[float] = None
 
 
 class ChannelStatusOut(BaseModel):

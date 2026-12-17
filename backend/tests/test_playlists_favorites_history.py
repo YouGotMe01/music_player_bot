@@ -63,7 +63,7 @@ async def test_playlists_favorites_history_search_and_restart_persistence(test_s
             await c.post("/api/auth/login", json={"username": "testuser", "password": "secret123"})
             await _seed_songs(c)
 
-            assert meta_res := (await c.get("/api/albums?q=Discovery")).json()
+            meta_res = (await c.get("/api/albums?q=Discovery")).json()
             assert len(meta_res) == 1
             assert meta_res[0]["name"] == "Discovery"
             assert meta_res[0]["song_count"] == 1
@@ -128,17 +128,55 @@ async def test_playlists_favorites_history_search_and_restart_persistence(test_s
             relisted = (await c.get("/api/playlists")).json()
             assert relisted[0]["id"] == pid
 
+            fav_pl = await c.post(f"/api/playlists/{pid}/favorite")
+            assert fav_pl.status_code == 200
+            assert fav_pl.json()["is_favorite"] is True
+            unfav_pl = await c.delete(f"/api/playlists/{pid}/favorite")
+            assert unfav_pl.status_code == 200
+            assert unfav_pl.json()["is_favorite"] is False
+
             # Favorites
             await c.post("/api/favorites/3")
             favs = (await c.get("/api/favorites")).json()
             assert len(favs) == 1 and favs[0]["id"] == 3
 
-            # History
+            # History & playback state restore / fallback
+            fallback_state = (await c.get("/api/history/state")).json()
+            assert fallback_state["queue"] == []
+
             await c.post("/api/history", json={"song_id": 3, "completed": True})
             await c.post("/api/history", json={"song_id": 2, "completed": False})
             hist = (await c.get("/api/history")).json()
             assert len(hist) == 2
             assert hist[0]["song"]["id"] == 2
+
+            # Without explicit saved playback state, /api/history/state falls back to played playlist containing last played song
+            hist_fallback = (await c.get("/api/history/state")).json()
+            assert [s["id"] for s in hist_fallback["queue"]] == [3, 2]
+            assert hist_fallback["current_index"] == 1
+            assert hist_fallback["context_playlist_id"] == pid
+
+            saved_state = (
+                await c.put(
+                    "/api/history/state",
+                    json={
+                        "queue_song_ids": [2, 3],
+                        "original_queue_song_ids": [3, 2],
+                        "current_index": 0,
+                        "current_song_id": 2,
+                        "position_seconds": 48.5,
+                        "shuffle": True,
+                        "repeat_mode": "all",
+                        "context_playlist_id": pid,
+                        "context_name": "Late Night Drive",
+                    },
+                )
+            ).json()
+            assert [s["id"] for s in saved_state["queue"]] == [2, 3]
+            assert saved_state["current_index"] == 0
+            assert saved_state["position_seconds"] == 48.5
+            assert saved_state["shuffle"] is True
+            assert saved_state["repeat_mode"] == "all"
 
     # Simulate application restart with a fresh FastAPI instance pointing at same SQLite file
     app2 = create_app(settings=test_settings, telegram_provider=tg)
@@ -158,6 +196,12 @@ async def test_playlists_favorites_history_search_and_restart_persistence(test_s
 
             hist_after = (await c2.get("/api/history")).json()
             assert len(hist_after) == 2
+
+            restored_state = (await c2.get("/api/history/state")).json()
+            assert [s["id"] for s in restored_state["queue"]] == [2, 3]
+            assert restored_state["queue"][restored_state["current_index"]]["id"] == 2
+            assert restored_state["position_seconds"] == 48.5
+            assert restored_state["context_name"] == "Late Night Drive"
 
             # Delete duplicate playlist
             del_res = await c2.delete(f"/api/playlists/{dup['id']}")

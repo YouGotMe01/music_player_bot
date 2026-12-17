@@ -47,11 +47,12 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
 
-  // Seek forward
+  // Seek forward & verify white timeline progress fill
   const seekSlider = page.getByLabel("Seek playback position");
   await seekSlider.fill("2");
   await seekSlider.dispatchEvent("change");
   await expect(page.getByTestId("player-current-time")).not.toHaveText("0:00");
+  await expect(seekSlider).toHaveCSS("background-image", /linear-gradient/);
 
   // Volume starts at full (100%, unmuted) and can be adjusted
   const volSlider = page.getByLabel("Volume");
@@ -131,6 +132,16 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   const firstRecentCard = recentSongsSection.locator(".recent-song-card").first();
   const cardBox = await firstRecentCard.boundingBox();
   expect(cardBox.width).toBeLessThanOrEqual(165);
+
+  // 9. Reloading restores the last played song/playlist queue and resume timestamp
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
+  await expect(page.getByTestId("player-title")).toHaveText("Starlight");
+  await page.getByRole("button", { name: "Toggle playback queue", exact: true }).click();
+  await expect(page.getByRole("complementary", { name: "Playback queue" })).toContainText(
+    "From Roadtrip Mix"
+  );
+  await page.getByRole("button", { name: "Close queue", exact: true }).click();
 });
 
 test("mobile viewport layout fits cleanly without horizontal overflow", async ({ page }) => {

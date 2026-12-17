@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Disc3, ListMusic, Play, RefreshCw } from "lucide-react";
+import { Disc3, Heart, ListMusic, Play, RefreshCw } from "lucide-react";
 import { api } from "../api/client";
 import { ArtworkImage } from "../components/ArtworkImage";
 import { EmptyState } from "../components/EmptyState";
+import { FavoriteComposersModal } from "../components/PlaylistModal";
 import { SongTable } from "../components/SongTable";
 import { usePlayer } from "../context/PlayerContext";
 import { selectComposerPlaylists, selectHomePlaylists } from "../utils/playerLogic";
@@ -11,11 +12,13 @@ function QuickPlaylistTile({
   playlist,
   FallbackIcon = ListMusic,
   busy = false,
+  showFavoriteControl = false,
   onOpen,
   onPlay,
+  onToggleFavorite,
 }) {
   return (
-    <div className="playlist-quick-card">
+    <div className={`playlist-quick-card ${playlist.is_favorite && showFavoriteControl ? "favorite" : ""}`}>
       <button type="button" className="playlist-quick-main" onClick={onOpen}>
         <div className="playlist-quick-art">
           {playlist.cover_song_id ? (
@@ -31,9 +34,29 @@ function QuickPlaylistTile({
         </div>
         <div className="playlist-quick-meta">
           <span className="playlist-quick-title">{playlist.name}</span>
-          <span className="playlist-quick-sub">{playlist.song_count} tracks</span>
+          <span className="playlist-quick-sub">
+            {playlist.song_count} tracks
+            {showFavoriteControl && playlist.is_favorite ? " · ★ Favorite" : ""}
+          </span>
         </div>
       </button>
+
+      {showFavoriteControl && onToggleFavorite && (
+        <button
+          type="button"
+          className={`playlist-quick-fav ${playlist.is_favorite ? "active" : ""}`}
+          aria-label={
+            playlist.is_favorite
+              ? `Remove ${playlist.name} from favorite composers`
+              : `Add ${playlist.name} to favorite composers`
+          }
+          title={playlist.is_favorite ? "Remove favorite composer" : "Add to favorite composers"}
+          onClick={onToggleFavorite}
+        >
+          <Heart size={13} fill={playlist.is_favorite ? "currentColor" : "none"} />
+        </button>
+      )}
+
       <button
         type="button"
         className="playlist-quick-play"
@@ -52,6 +75,7 @@ export function HomePage({
   onToggleFavorite,
   onAddToPlaylistClick,
   onPlaylistPlayed,
+  onTogglePlaylistFavorite,
   onRefreshPlaylists,
   onNavigate,
   refreshKey,
@@ -61,6 +85,7 @@ export function HomePage({
   const [recentPlayed, setRecentPlayed] = useState([]);
   const [loading, setLoading] = useState(true);
   const [playingPlaylistId, setPlayingPlaylistId] = useState(null);
+  const [favoritesModalOpen, setFavoritesModalOpen] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -106,7 +131,11 @@ export function HomePage({
     try {
       const detail = await api.getPlaylist(pl.id);
       if (detail?.songs?.length > 0) {
-        playPlaylist(detail.songs, { shuffle: false });
+        playPlaylist(detail.songs, {
+          shuffle: false,
+          playlistId: pl.id,
+          contextName: pl.name,
+        });
         onPlaylistPlayed?.(pl.id);
       } else {
         onNavigate(`playlist:${pl.id}`);
@@ -118,8 +147,18 @@ export function HomePage({
     }
   };
 
+  const handleToggleComposerFav = async (pl) => {
+    if (!onTogglePlaylistFavorite) return;
+    try {
+      await onTogglePlaylistFavorite(pl);
+    } catch (err) {
+      setError(err.message || "Failed to update favorite composer");
+    }
+  };
+
   const homePlaylists = selectHomePlaylists(playlists, 6);
   const composerPlaylists = selectComposerPlaylists(playlists, 8);
+  const allComposerPlaylists = selectComposerPlaylists(playlists, 200);
 
   if (loading) {
     return (
@@ -211,13 +250,24 @@ export function HomePage({
         <section className="section-block" data-testid="home-composer-playlists-section">
           <div className="section-header-row">
             <h2 className="section-title">Composers &amp; Music Directors</h2>
-            <button
-              type="button"
-              className="section-link-btn"
-              onClick={() => onNavigate("playlists")}
-            >
-              View all
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                className="section-link-btn section-fav-btn"
+                aria-label="Add favorite composers"
+                onClick={() => setFavoritesModalOpen(true)}
+              >
+                <Heart size={12} />
+                <span>+ Favorite</span>
+              </button>
+              <button
+                type="button"
+                className="section-link-btn"
+                onClick={() => onNavigate("playlists")}
+              >
+                View all
+              </button>
+            </div>
           </div>
           <div className="playlist-quick-grid">
             {composerPlaylists.map((pl) => (
@@ -226,8 +276,10 @@ export function HomePage({
                 playlist={pl}
                 FallbackIcon={Disc3}
                 busy={playingPlaylistId === pl.id}
+                showFavoriteControl={true}
                 onOpen={() => onNavigate(`playlist:${pl.id}`)}
                 onPlay={() => handlePlayPlaylist(pl)}
+                onToggleFavorite={() => handleToggleComposerFav(pl)}
               />
             ))}
           </div>
@@ -258,6 +310,14 @@ export function HomePage({
           />
         )}
       </section>
+
+      {favoritesModalOpen && (
+        <FavoriteComposersModal
+          composers={allComposerPlaylists}
+          onToggleFavorite={handleToggleComposerFav}
+          onClose={() => setFavoritesModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

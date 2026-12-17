@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Copy, Edit2, Play, Shuffle, Trash2 } from "lucide-react";
+import { Copy, Edit2, Heart, Play, Shuffle, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { EmptyState } from "../components/EmptyState";
 import { CreatePlaylistModal } from "../components/PlaylistModal";
@@ -11,6 +11,7 @@ export function PlaylistDetailPage({
   onToggleFavorite,
   onPlaylistChanged,
   onPlaylistPlayed,
+  onTogglePlaylistFavorite,
   onNavigate,
 }) {
   const { playPlaylist } = usePlayer();
@@ -91,7 +92,11 @@ export function PlaylistDetailPage({
             className="btn-primary"
             disabled={playlist.songs.length === 0}
             onClick={() => {
-              playPlaylist(playlist.songs, { shuffle: false });
+              playPlaylist(playlist.songs, {
+                shuffle: false,
+                playlistId: playlist.id,
+                contextName: playlist.name,
+              });
               onPlaylistPlayed?.(playlist.id);
             }}
           >
@@ -103,7 +108,11 @@ export function PlaylistDetailPage({
             className="btn-secondary"
             disabled={playlist.songs.length === 0}
             onClick={() => {
-              playPlaylist(playlist.songs, { shuffle: true });
+              playPlaylist(playlist.songs, {
+                shuffle: true,
+                playlistId: playlist.id,
+                contextName: playlist.name,
+              });
               onPlaylistPlayed?.(playlist.id);
             }}
           >
@@ -114,6 +123,21 @@ export function PlaylistDetailPage({
             <button type="button" className="btn-secondary" onClick={() => setEditing(true)}>
               <Edit2 size={14} />
               Rename
+            </button>
+          )}
+          {isAuto && onTogglePlaylistFavorite && (
+            <button
+              type="button"
+              className={playlist.is_favorite ? "btn-primary" : "btn-secondary"}
+              onClick={async () => {
+                const updated = await onTogglePlaylistFavorite(playlist);
+                if (updated) {
+                  setPlaylist((prev) => (prev ? { ...prev, is_favorite: updated.is_favorite } : prev));
+                }
+              }}
+            >
+              <Heart size={14} fill={playlist.is_favorite ? "currentColor" : "none"} />
+              {playlist.is_favorite ? "Favorited Composer" : "Favorite Composer"}
             </button>
           )}
           <button type="button" className="btn-secondary" onClick={handleDuplicate}>
@@ -148,6 +172,7 @@ export function PlaylistDetailPage({
           onRemoveFromPlaylist={isAuto ? null : handleRemoveSong}
           onMoveSong={isAuto ? null : handleMoveSong}
           onTrackPlay={() => onPlaylistPlayed?.(playlist.id)}
+          playbackContext={{ playlistId: playlist.id, name: playlist.name }}
         />
       )}
 

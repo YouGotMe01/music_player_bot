@@ -20,12 +20,13 @@ export function SongTable({
   onRemoveFromPlaylist = null,
   onMoveSong = null,
   onTrackPlay = null,
+  playbackContext = null,
 }) {
   const { currentSong, isPlaying, playSong, togglePlayPause, addToQueue, playNextInQueue } =
     usePlayer();
 
   const handlePlay = (song) => {
-    playSong(song, songs);
+    playSong(song, songs, playbackContext);
     onTrackPlay?.(song);
   };
 

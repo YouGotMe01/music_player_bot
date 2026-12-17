@@ -103,15 +103,15 @@ test("selectHomePlaylists prioritizes recently played playlists and falls back g
   );
 });
 
-test("selectComposerPlaylists orders real composers by track count and keeps Unknown Composer last", () => {
+test("selectComposerPlaylists prioritizes favorites, then track count, keeping Unknown Composer last", () => {
   const pls = [
-    { id: 1, name: "My Mix", auto_key: null, song_count: 10 },
-    { id: 2, name: "Unknown Composer", auto_key: "composer:__unknown__", song_count: 20 },
-    { id: 3, name: "Sushin Shyam", auto_key: "composer:sushin shyam", song_count: 4 },
-    { id: 4, name: "Anirudh Ravichander", auto_key: "composer:anirudh ravichander", song_count: 9 },
+    { id: 1, name: "My Mix", auto_key: null, is_favorite: false, song_count: 10 },
+    { id: 2, name: "Unknown Composer", auto_key: "composer:__unknown__", is_favorite: false, song_count: 20 },
+    { id: 3, name: "Sushin Shyam", auto_key: "composer:sushin shyam", is_favorite: true, song_count: 4 },
+    { id: 4, name: "Anirudh Ravichander", auto_key: "composer:anirudh ravichander", is_favorite: false, song_count: 9 },
   ];
   assert.deepEqual(
     selectComposerPlaylists(pls).map((p) => p.id),
-    [4, 3, 2]
+    [3, 4, 2]
   );
 });

@@ -110,6 +110,9 @@ export function selectComposerPlaylists(playlists, maxCount = 8) {
     (p) => typeof p?.auto_key === "string" && p.auto_key.startsWith("composer:") && (p?.song_count || 0) > 0
   );
   composers.sort((a, b) => {
+    const aFav = a.is_favorite ? 0 : 1;
+    const bFav = b.is_favorite ? 0 : 1;
+    if (aFav !== bFav) return aFav - bFav;
     const aUnknown = a.auto_key === "composer:__unknown__" ? 1 : 0;
     const bUnknown = b.auto_key === "composer:__unknown__" ? 1 : 0;
     if (aUnknown !== bUnknown) return aUnknown - bUnknown;
@@ -117,5 +120,6 @@ export function selectComposerPlaylists(playlists, maxCount = 8) {
     if (countDiff !== 0) return countDiff;
     return String(a.name || "").localeCompare(String(b.name || ""));
   });
-  return composers.slice(0, maxCount);
+  const favCount = composers.filter((p) => p.is_favorite).length;
+  return composers.slice(0, Math.max(maxCount, favCount));
 }

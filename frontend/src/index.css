@@ -250,6 +250,22 @@ a:focus-visible {
   color: var(--text-primary);
 }
 
+.section-fav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background-color: rgba(29, 185, 84, 0.14);
+  color: var(--accent);
+  border: 1px solid rgba(29, 185, 84, 0.35);
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+
+.section-fav-btn:hover {
+  background-color: rgba(29, 185, 84, 0.24);
+  color: var(--accent-hover);
+}
+
 /* Buttons & Inputs */
 .btn-primary {
   display: inline-flex;
@@ -480,6 +496,32 @@ a:focus-visible {
 .playlist-quick-card:hover {
   background-color: var(--bg-elevated);
   border-color: rgba(255, 255, 255, 0.14);
+}
+
+.playlist-quick-card.favorite {
+  border-color: rgba(29, 185, 84, 0.4);
+}
+
+.playlist-quick-fav {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  margin-right: 4px;
+  touch-action: manipulation;
+}
+
+.playlist-quick-fav:hover {
+  color: var(--text-primary);
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.playlist-quick-fav.active {
+  color: var(--accent);
 }
 
 .playlist-quick-main {
@@ -955,6 +997,12 @@ a:focus-visible {
   background: var(--accent);
 }
 
+.timeline-slider::-moz-range-progress {
+  background: #ffffff;
+  height: 4px;
+  border-radius: 2px;
+}
+
 .player-right-col {
   display: flex;
   align-items: center;
@@ -1158,8 +1206,10 @@ a:focus-visible {
 .modal-card {
   width: 100%;
   max-width: 420px;
-  background-color: var(--bg-sidebar);
-  border: 1px solid var(--border-subtle);
+  background-color: rgba(14, 21, 29, 0.96);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 10px;
   padding: 20px;
   display: flex;
@@ -1359,6 +1409,10 @@ a:focus-visible {
 
   .playlist-quick-card {
     height: 46px;
+  }
+
+  .playlist-quick-fav {
+    display: none;
   }
 
   .playlist-quick-art {

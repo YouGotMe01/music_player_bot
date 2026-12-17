@@ -81,7 +81,7 @@ async def test_index_filters_non_audio_detects_duplicates_and_incremental_sync(
     assert p1.non_audio_skipped == 1
     assert p1.duplicates_skipped == 1
 
-    # Add new message 5 and run incremental sync -> should only process msg 5
+    # Add new message 5 (unknown) and 6 (Tamil Music Director in artist) -> incremental sync updates composer playlists
     ch.messages[5] = TelegramMediaInfo(
         message_id=5,
         chat_id=-1001001,
@@ -91,9 +91,20 @@ async def test_index_filters_non_audio_detects_duplicates_and_incremental_sync(
         file_name="New Arrival.mp3",
         mime_type="audio/mpeg",
     )
+    ch.messages[6] = TelegramMediaInfo(
+        message_id=6,
+        chat_id=-1001001,
+        is_audio=True,
+        file_id="fid6",
+        file_unique_id="uid_d",
+        file_name="Jailer_Track.mp3",
+        title="Ala Bolelo",
+        performer="Anirudh Ravichander, Arunraja Kamaraj",
+        mime_type="audio/mpeg",
+    )
     p2 = await indexer.sync_all(full_rescan=False)
-    assert p2.processed_messages == 1
-    assert p2.added == 1
+    assert p2.processed_messages == 2
+    assert p2.added == 2
 
     # Delete message 1 on Telegram and run full_rescan -> marked unavailable
     del ch.messages[1]
@@ -112,7 +123,11 @@ async def test_index_filters_non_audio_detects_duplicates_and_incremental_sync(
         auto_pls = (
             await session.execute(select(Playlist).where(Playlist.auto_key.like("composer:%")))
         ).scalars().all()
-        assert any(pl.name == "Unknown Composer" for pl in auto_pls)
+        names = {pl.name for pl in auto_pls}
+        assert "Anirudh Ravichander" in names
+        assert "Unknown Composer" in names
+        # Directors with zero songs in Telegram must not get empty playlists created
+        assert "Harris Jayaraj" not in names
 
 
 async def test_index_handles_telegram_disconnection_without_crashing(

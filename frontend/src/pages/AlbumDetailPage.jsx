@@ -84,7 +84,9 @@ export function AlbumDetailPage({
             type="button"
             className="btn-primary"
             disabled={album.songs.length === 0}
-            onClick={() => playPlaylist(album.songs, { shuffle: false })}
+            onClick={() =>
+              playPlaylist(album.songs, { shuffle: false, contextName: album.name })
+            }
           >
             <Play size={16} fill="currentColor" />
             Play Album
@@ -93,7 +95,9 @@ export function AlbumDetailPage({
             type="button"
             className="btn-secondary"
             disabled={album.songs.length === 0}
-            onClick={() => playPlaylist(album.songs, { shuffle: true })}
+            onClick={() =>
+              playPlaylist(album.songs, { shuffle: true, contextName: album.name })
+            }
           >
             <Shuffle size={15} />
             Shuffle
@@ -115,6 +119,7 @@ export function AlbumDetailPage({
             )
           }
           onAddToPlaylistClick={onAddToPlaylistClick}
+          playbackContext={{ name: album.name }}
         />
       )}
     </div>

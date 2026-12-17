@@ -87,6 +87,9 @@ class Playlist(Base):
     auto_key: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, unique=True, default=None, index=True
     )
+    is_favorite: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, index=True
+    )
     last_played_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None, index=True
     )

@@ -122,7 +122,7 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum
     try {
       const detail = await api.getAlbumDetail(albumName);
       if (detail?.songs?.length > 0) {
-        playPlaylist(detail.songs, { shuffle: false });
+        playPlaylist(detail.songs, { shuffle: false, contextName: albumName });
       }
     } catch (err) {
       setError(err.message || "Failed to play album");

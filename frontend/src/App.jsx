@@ -90,6 +90,15 @@ function AuthenticatedShell() {
     }
   }, []);
 
+  const handleTogglePlaylistFavorite = useCallback(async (playlist) => {
+    if (!playlist) return;
+    const updated = playlist.is_favorite
+      ? await api.unfavoritePlaylist(playlist.id)
+      : await api.favoritePlaylist(playlist.id);
+    setPlaylists((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    return updated;
+  }, []);
+
   const renderPage = () => {
     if (route === "home") {
       return (
@@ -100,6 +109,7 @@ function AuthenticatedShell() {
           onToggleFavorite={handleToggleFavorite}
           onAddToPlaylistClick={setAddSongTarget}
           onPlaylistPlayed={handlePlaylistPlayed}
+          onTogglePlaylistFavorite={handleTogglePlaylistFavorite}
           onRefreshPlaylists={loadPlaylists}
         />
       );
@@ -150,6 +160,7 @@ function AuthenticatedShell() {
           onCreatePlaylist={() => setCreateOpen(true)}
           onDuplicatePlaylist={handleDuplicatePlaylist}
           onDeletePlaylist={handleDeletePlaylist}
+          onTogglePlaylistFavorite={handleTogglePlaylistFavorite}
         />
       );
     }
@@ -161,6 +172,7 @@ function AuthenticatedShell() {
           onToggleFavorite={handleToggleFavorite}
           onPlaylistChanged={loadPlaylists}
           onPlaylistPlayed={handlePlaylistPlayed}
+          onTogglePlaylistFavorite={handleTogglePlaylistFavorite}
           onNavigate={setRoute}
         />
       );

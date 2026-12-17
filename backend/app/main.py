@@ -64,6 +64,15 @@ def create_app(
             session_factory,
             app_settings.cache_dir_path.resolve(),
             app_settings.artwork_dir_path.resolve(),
+            refresh_wikipedia=False,
+        )
+        bg_wiki_refresh_task = asyncio.create_task(
+            enrich_cached_songs_and_sync_composers(
+                session_factory,
+                app_settings.cache_dir_path.resolve(),
+                app_settings.artwork_dir_path.resolve(),
+                refresh_wikipedia=True,
+            )
         )
         await tg_client.start()
 
@@ -114,7 +123,7 @@ def create_app(
         try:
             yield
         finally:
-            for task in (bg_sync_task, bg_keepalive_task):
+            for task in (bg_sync_task, bg_keepalive_task, bg_wiki_refresh_task):
                 if task is not None:
                     task.cancel()
                     with suppress(asyncio.CancelledError):

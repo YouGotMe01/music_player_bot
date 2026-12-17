@@ -11,6 +11,18 @@ import {
 } from "../utils/playerLogic";
 
 const PlayerContext = createContext(null);
+const PLAYER_STATE_STORAGE_KEY = "wv_player_state";
+
+function readStoredSnapshot() {
+  try {
+    const raw = localStorage.getItem(PLAYER_STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 export function PlayerProvider({ children }) {
   // Single persistent HTML5 Audio element across the entire session
@@ -21,13 +33,33 @@ export function PlayerProvider({ children }) {
     audioRef.current = el;
   }
 
-  const [queue, setQueue] = useState([]);
-  const [originalQueue, setOriginalQueue] = useState([]);
-  const [currentIndex, setCurrentIndex] = useState(-1);
+  const initialSnapshotRef = useRef(undefined);
+  if (initialSnapshotRef.current === undefined) {
+    initialSnapshotRef.current = readStoredSnapshot();
+  }
+  const snap = initialSnapshotRef.current;
+  const hasInitialQueue = Boolean(snap && !snap.cleared && Array.isArray(snap.queue) && snap.queue.length > 0);
+  const clampedInitialIdx = hasInitialQueue
+    ? Math.max(0, Math.min(Number(snap.currentIndex) || 0, snap.queue.length - 1))
+    : -1;
+  const initialSong = hasInitialQueue ? snap.queue[clampedInitialIdx] : null;
+  const initialPos = hasInitialQueue && Number.isFinite(Number(snap.positionSeconds))
+    ? Math.max(0, Number(snap.positionSeconds))
+    : 0;
+
+  const [queue, setQueue] = useState(hasInitialQueue ? snap.queue : []);
+  const [originalQueue, setOriginalQueue] = useState(
+    hasInitialQueue && Array.isArray(snap.originalQueue) && snap.originalQueue.length > 0
+      ? snap.originalQueue
+      : hasInitialQueue
+      ? snap.queue
+      : []
+  );
+  const [currentIndex, setCurrentIndex] = useState(clampedInitialIdx);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(initialPos);
+  const [duration, setDuration] = useState(initialSong?.duration || 0);
   const [volume, setVolume] = useState(() => {
     const raw = localStorage.getItem("wv_volume");
     if (raw === null || raw === "") return 1;
@@ -35,21 +67,208 @@ export function PlayerProvider({ children }) {
     return Number.isFinite(saved) && saved > 0 && saved <= 1 ? saved : 1;
   });
   const [muted, setMuted] = useState(false);
-  const [shuffle, setShuffle] = useState(false);
-  const [repeatMode, setRepeatMode] = useState("off"); // "off" | "all" | "one"
+  const [shuffle, setShuffle] = useState(Boolean(snap?.shuffle));
+  const [repeatMode, setRepeatMode] = useState(
+    snap?.repeatMode === "all" || snap?.repeatMode === "one" ? snap.repeatMode : "off"
+  );
   const [autoplayRandom, setAutoplayRandom] = useState(() => {
     const saved = localStorage.getItem("wv_autoplay");
     return saved === null ? true : saved === "true";
   });
+  const [playbackContext, setPlaybackContext] = useState(() =>
+    snap?.playbackContext && (snap.playbackContext.playlistId || snap.playbackContext.name)
+      ? snap.playbackContext
+      : null
+  );
   const [queueOpen, setQueueOpen] = useState(false);
   const [playerError, setPlayerError] = useState(null);
 
-  const stateRef = useRef({ queue, currentIndex, repeatMode, shuffle, autoplayRandom });
-  stateRef.current = { queue, currentIndex, repeatMode, shuffle, autoplayRandom };
+  const stateRef = useRef({
+    queue,
+    originalQueue,
+    currentIndex,
+    currentTime,
+    repeatMode,
+    shuffle,
+    autoplayRandom,
+    playbackContext,
+  });
+  stateRef.current = {
+    queue,
+    originalQueue,
+    currentIndex,
+    currentTime,
+    repeatMode,
+    shuffle,
+    autoplayRandom,
+    playbackContext,
+  };
   const prefetchTimerRef = useRef(null);
   const autoplayLockRef = useRef(false);
+  const pendingSeekRef = useRef(initialPos);
+  const hasInteractedRef = useRef(false);
+  const clearedByUserRef = useRef(false);
+  const lastRemoteSaveMsRef = useRef(0);
+  const lastLocalSaveMsRef = useRef(0);
 
   const currentSong = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
+
+  const persistPlaybackState = useCallback(
+    ({ positionOverride = null, keepalive = false, remote = true, cleared = false } = {}) => {
+      const audio = audioRef.current;
+      const st = stateRef.current;
+      const curSong =
+        st.currentIndex >= 0 && st.currentIndex < st.queue.length ? st.queue[st.currentIndex] : null;
+      const audioLoaded = Boolean(audio.getAttribute("src")) && audio.readyState > 0;
+      const resolvedPos =
+        positionOverride !== null
+          ? Math.max(0, positionOverride)
+          : audioLoaded
+          ? audio.currentTime || 0
+          : st.currentTime || 0;
+
+      const snapshot = {
+        queue: st.queue,
+        originalQueue: st.originalQueue,
+        currentIndex: st.currentIndex,
+        positionSeconds: resolvedPos,
+        shuffle: st.shuffle,
+        repeatMode: st.repeatMode,
+        playbackContext: st.playbackContext,
+        cleared,
+        updatedAt: Date.now(),
+      };
+      try {
+        localStorage.setItem(PLAYER_STATE_STORAGE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // Ignore storage quota errors
+      }
+
+      if (!remote) return;
+
+      const payload = {
+        queue_song_ids: st.queue.map((s) => s.id),
+        original_queue_song_ids: st.originalQueue.map((s) => s.id),
+        current_index: st.currentIndex,
+        current_song_id: curSong?.id ?? null,
+        position_seconds: resolvedPos,
+        shuffle: st.shuffle,
+        repeat_mode: st.repeatMode,
+        context_playlist_id: st.playbackContext?.playlistId ?? null,
+        context_name: st.playbackContext?.name ?? null,
+        cleared,
+      };
+
+      if (keepalive && typeof fetch === "function") {
+        fetch("/api/history/state", {
+          method: "PUT",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          keepalive: true,
+        }).catch(() => {});
+      } else {
+        api.savePlaybackState(payload).catch(() => {});
+      }
+    },
+    []
+  );
+
+  // Hydrate last played song / playlist queue & resume timestamp from server on app startup
+  useEffect(() => {
+    let active = true;
+    api
+      .getPlaybackState()
+      .then((serverState) => {
+        if (!active || hasInteractedRef.current || !serverState) return;
+        const localSnap = initialSnapshotRef.current;
+        const localUpdatedAt = Number(localSnap?.updatedAt || 0);
+        const serverUpdatedAt = Number(serverState.updated_at || 0);
+
+        if (!serverState.queue || serverState.queue.length === 0) {
+          if (serverUpdatedAt > localUpdatedAt) {
+            try {
+              localStorage.setItem(
+                PLAYER_STATE_STORAGE_KEY,
+                JSON.stringify({ queue: [], cleared: true, updatedAt: Date.now() })
+              );
+            } catch {
+              // Ignore storage error
+            }
+            setQueue([]);
+            setOriginalQueue([]);
+            setCurrentIndex(-1);
+            setCurrentTime(0);
+            setDuration(0);
+            pendingSeekRef.current = 0;
+          }
+          return;
+        }
+
+        // Prefer server state if local storage is empty or another device updated more recently
+        if (!localSnap || localSnap.cleared || serverUpdatedAt >= localUpdatedAt) {
+          const nextQueue = serverState.queue;
+          const nextOrig =
+            serverState.original_queue?.length > 0 ? serverState.original_queue : nextQueue;
+          const nextIdx = Math.max(0, Math.min(serverState.current_index ?? 0, nextQueue.length - 1));
+          const nextSong = nextQueue[nextIdx];
+          const nextPos = Math.max(0, Number(serverState.position_seconds || 0));
+          const nextCtx =
+            serverState.context_playlist_id || serverState.context_name
+              ? {
+                  playlistId: serverState.context_playlist_id ?? null,
+                  name: serverState.context_name ?? null,
+                }
+              : null;
+
+          setQueue(nextQueue);
+          setOriginalQueue(nextOrig);
+          setCurrentIndex(nextIdx);
+          setShuffle(Boolean(serverState.shuffle));
+          setRepeatMode(serverState.repeat_mode || "off");
+          setPlaybackContext(nextCtx);
+          setCurrentTime(nextPos);
+          setDuration(nextSong?.duration || 0);
+          pendingSeekRef.current = nextPos;
+          try {
+            localStorage.setItem(
+              PLAYER_STATE_STORAGE_KEY,
+              JSON.stringify({
+                queue: nextQueue,
+                originalQueue: nextOrig,
+                currentIndex: nextIdx,
+                positionSeconds: nextPos,
+                shuffle: Boolean(serverState.shuffle),
+                repeatMode: serverState.repeat_mode || "off",
+                playbackContext: nextCtx,
+                cleared: false,
+                updatedAt: serverUpdatedAt || Date.now(),
+              })
+            );
+          } catch {
+            // Ignore storage error
+          }
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist queue/track/shuffle/repeat changes once user has interacted
+  useEffect(() => {
+    if (!hasInteractedRef.current) return;
+    if (clearedByUserRef.current && queue.length === 0) {
+      clearedByUserRef.current = false;
+      persistPlaybackState({ positionOverride: 0, cleared: true });
+      return;
+    }
+    if (queue.length > 0) {
+      persistPlaybackState({ cleared: false });
+    }
+  }, [queue, originalQueue, currentIndex, shuffle, repeatMode, playbackContext, persistPlaybackState]);
 
   const scheduleNextPrefetch = useCallback((songId) => {
     if (prefetchTimerRef.current) {
@@ -70,6 +289,7 @@ export function PlayerProvider({ children }) {
   const loadAndPlaySong = useCallback(async (song) => {
     const audio = audioRef.current;
     if (!song) return;
+    pendingSeekRef.current = 0;
     setPlayerError(null);
     setIsBuffering(true);
     setCurrentTime(0);
@@ -100,10 +320,17 @@ export function PlayerProvider({ children }) {
   }, [scheduleNextPrefetch]);
 
   const playSong = useCallback(
-    (song, list = null) => {
+    (song, list = null, context = null) => {
       if (!song) return;
+      hasInteractedRef.current = true;
+      clearedByUserRef.current = false;
       const sourceList = list && list.length > 0 ? list : [song];
       setOriginalQueue(sourceList);
+      setPlaybackContext(
+        context && (context.playlistId || context.name)
+          ? { playlistId: context.playlistId ?? null, name: context.name ?? null }
+          : null
+      );
 
       if (stateRef.current.shuffle) {
         const shuffled = buildShuffledQueueKeepingFirst(sourceList, song);
@@ -120,9 +347,16 @@ export function PlayerProvider({ children }) {
   );
 
   const playPlaylist = useCallback(
-    (songs, { shuffle: startShuffled = false } = {}) => {
+    (songs, { shuffle: startShuffled = false, playlistId = null, contextName = null } = {}) => {
       if (!songs || songs.length === 0) return;
+      hasInteractedRef.current = true;
+      clearedByUserRef.current = false;
       setOriginalQueue(songs);
+      setPlaybackContext(
+        playlistId || contextName
+          ? { playlistId: playlistId ?? null, name: contextName ?? null }
+          : null
+      );
       if (startShuffled) {
         setShuffle(true);
         const shuffled = buildShuffledQueueKeepingFirst(songs, null);
@@ -142,18 +376,24 @@ export function PlayerProvider({ children }) {
   const togglePlayPause = useCallback(async () => {
     const audio = audioRef.current;
     if (!currentSong) return;
+    hasInteractedRef.current = true;
     if (audio.paused) {
       try {
         setPlayerError(null);
         setIsBuffering(true);
+        const hadSrc = Boolean(audio.getAttribute("src"));
         const streamUrl = `/api/songs/${currentSong.id}/stream`;
-        if (!audio.src) {
+        if (!hadSrc) {
           audio.src = streamUrl;
         } else if (audio.error) {
           audio.load();
         }
         await audio.play();
         setIsPlaying(true);
+        if (!hadSrc) {
+          api.recordHistory(currentSong.id, false).catch(() => {});
+          scheduleNextPrefetch(currentSong.id);
+        }
       } catch (err) {
         setIsBuffering(false);
         if (err && err.name === "AbortError") return;
@@ -163,7 +403,7 @@ export function PlayerProvider({ children }) {
       audio.pause();
       setIsPlaying(false);
     }
-  }, [currentSong]);
+  }, [currentSong, scheduleNextPrefetch]);
 
   const continueWithRandomSongs = useCallback(async () => {
     if (autoplayLockRef.current) return;
@@ -185,6 +425,7 @@ export function PlayerProvider({ children }) {
         setIsPlaying(false);
         return;
       }
+      hasInteractedRef.current = true;
       setQueue(nextQueue);
       setOriginalQueue(nextQueue);
       setCurrentIndex(firstNewIndex);
@@ -197,6 +438,7 @@ export function PlayerProvider({ children }) {
   }, [loadAndPlaySong]);
 
   const playNextTrack = useCallback(() => {
+    hasInteractedRef.current = true;
     const { queue: q, currentIndex: idx, repeatMode: rep, autoplayRandom: auto } = stateRef.current;
     const nextIdx = getNextTrackIndex(idx, q.length, rep);
     if (nextIdx === -1) {
@@ -217,6 +459,7 @@ export function PlayerProvider({ children }) {
   }, [loadAndPlaySong, continueWithRandomSongs]);
 
   const playPrevTrack = useCallback(() => {
+    hasInteractedRef.current = true;
     const audio = audioRef.current;
     const { queue: q, currentIndex: idx, repeatMode: rep } = stateRef.current;
     const prevIdx = getPrevTrackIndex(idx, q.length, rep, audio.currentTime);
@@ -235,9 +478,24 @@ export function PlayerProvider({ children }) {
   const seekTo = useCallback((seconds) => {
     const audio = audioRef.current;
     if (!Number.isFinite(seconds)) return;
-    const clamped = Math.max(0, Math.min(seconds, audio.duration || seconds));
-    audio.currentTime = clamped;
+    hasInteractedRef.current = true;
+    const st = stateRef.current;
+    const cur = st.queue[st.currentIndex];
+    const maxDur =
+      Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : cur?.duration || seconds;
+    const clamped = Math.max(0, Math.min(seconds, maxDur));
+
+    if (!audio.getAttribute("src") || audio.readyState === 0) {
+      pendingSeekRef.current = clamped;
+    } else {
+      pendingSeekRef.current = 0;
+      audio.currentTime = clamped;
+    }
     setCurrentTime(clamped);
+    persistPlaybackState({ positionOverride: clamped });
+
     if ("mediaSession" in navigator && typeof navigator.mediaSession.setPositionState === "function") {
       const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
       if (dur > 0) {
@@ -252,7 +510,7 @@ export function PlayerProvider({ children }) {
         }
       }
     }
-  }, []);
+  }, [persistPlaybackState]);
 
   const setVolumeLevel = useCallback((val) => {
     const clamped = Math.max(0, Math.min(1, val));
@@ -280,6 +538,7 @@ export function PlayerProvider({ children }) {
   }, [muted, volume]);
 
   const toggleShuffle = useCallback(() => {
+    hasInteractedRef.current = true;
     setShuffle((prev) => {
       const next = !prev;
       const cur = stateRef.current.queue[stateRef.current.currentIndex];
@@ -300,6 +559,7 @@ export function PlayerProvider({ children }) {
   }, [originalQueue]);
 
   const cycleRepeat = useCallback(() => {
+    hasInteractedRef.current = true;
     setRepeatMode((prev) => (prev === "off" ? "all" : prev === "all" ? "one" : "off"));
   }, []);
 
@@ -313,6 +573,8 @@ export function PlayerProvider({ children }) {
 
   const addToQueue = useCallback((song) => {
     if (!song) return;
+    hasInteractedRef.current = true;
+    clearedByUserRef.current = false;
     setQueue((prev) => {
       if (prev.length === 0) {
         setCurrentIndex(0);
@@ -325,6 +587,8 @@ export function PlayerProvider({ children }) {
 
   const playNextInQueue = useCallback((song) => {
     if (!song) return;
+    hasInteractedRef.current = true;
+    clearedByUserRef.current = false;
     setQueue((prev) => {
       const { queue: nextQ, currentIndex: nextIdx } = insertSongNext(
         prev,
@@ -338,6 +602,7 @@ export function PlayerProvider({ children }) {
 
   const removeFromQueue = useCallback(
     (index) => {
+      hasInteractedRef.current = true;
       setQueue((prev) => {
         const { queue: nextQ, currentIndex: nextIdx } = removeSongAtIndex(
           prev,
@@ -346,11 +611,13 @@ export function PlayerProvider({ children }) {
         );
         setCurrentIndex(nextIdx);
         if (nextQ.length === 0) {
+          clearedByUserRef.current = true;
           audioRef.current.pause();
           audioRef.current.removeAttribute("src");
           setIsPlaying(false);
           setCurrentTime(0);
           setDuration(0);
+          pendingSeekRef.current = 0;
         } else if (index === stateRef.current.currentIndex && nextIdx >= 0) {
           loadAndPlaySong(nextQ[nextIdx]);
         }
@@ -361,11 +628,15 @@ export function PlayerProvider({ children }) {
   );
 
   const clearQueue = useCallback(() => {
+    hasInteractedRef.current = true;
+    clearedByUserRef.current = true;
+    pendingSeekRef.current = 0;
     audioRef.current.pause();
     audioRef.current.removeAttribute("src");
     setQueue([]);
     setOriginalQueue([]);
     setCurrentIndex(-1);
+    setPlaybackContext(null);
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
@@ -376,6 +647,8 @@ export function PlayerProvider({ children }) {
     (index) => {
       const target = queue[index];
       if (!target) return;
+      hasInteractedRef.current = true;
+      clearedByUserRef.current = false;
       setCurrentIndex(index);
       loadAndPlaySong(target);
     },
@@ -394,7 +667,30 @@ export function PlayerProvider({ children }) {
     audio.volume = volume;
     audio.muted = muted;
 
-    const onTimeUpdate = () => setCurrentTime(audio.currentTime || 0);
+    const onLoadedMetadata = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+      }
+      const pending = pendingSeekRef.current;
+      if (pending > 0) {
+        pendingSeekRef.current = 0;
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : pending;
+        const target = Math.max(0, Math.min(pending, dur > 1 ? dur - 0.5 : dur));
+        audio.currentTime = target;
+        setCurrentTime(target);
+      }
+    };
+    const onTimeUpdate = () => {
+      const curSec = audio.currentTime || 0;
+      setCurrentTime(curSec);
+      const now = Date.now();
+      if (stateRef.current.queue.length > 0 && now - lastLocalSaveMsRef.current >= 3000) {
+        lastLocalSaveMsRef.current = now;
+        const shouldRemote = now - lastRemoteSaveMsRef.current >= 10000;
+        if (shouldRemote) lastRemoteSaveMsRef.current = now;
+        persistPlaybackState({ positionOverride: curSec, remote: shouldRemote });
+      }
+    };
     const onDurationChange = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);
@@ -406,7 +702,12 @@ export function PlayerProvider({ children }) {
       setIsBuffering(false);
       setIsPlaying(true);
     };
-    const onPause = () => setIsPlaying(false);
+    const onPause = () => {
+      setIsPlaying(false);
+      if (hasInteractedRef.current && stateRef.current.queue.length > 0) {
+        persistPlaybackState({ positionOverride: audio.currentTime || 0 });
+      }
+    };
     const onEnded = () => {
       const { queue: q, currentIndex: idx, repeatMode: rep, autoplayRandom: auto } =
         stateRef.current;
@@ -460,6 +761,17 @@ export function PlayerProvider({ children }) {
       }
     };
 
+    const onVisibilityOrHide = () => {
+      if (
+        (document.visibilityState === "hidden" || !document.hasFocus()) &&
+        hasInteractedRef.current &&
+        stateRef.current.queue.length > 0
+      ) {
+        persistPlaybackState({ keepalive: true });
+      }
+    };
+
+    audio.addEventListener("loadedmetadata", onLoadedMetadata);
     audio.addEventListener("timeupdate", onTimeUpdate);
     audio.addEventListener("durationchange", onDurationChange);
     audio.addEventListener("waiting", onWaiting);
@@ -468,11 +780,14 @@ export function PlayerProvider({ children }) {
     audio.addEventListener("pause", onPause);
     audio.addEventListener("ended", onEnded);
     audio.addEventListener("error", onError);
+    window.addEventListener("pagehide", onVisibilityOrHide);
+    document.addEventListener("visibilitychange", onVisibilityOrHide);
 
     return () => {
       if (prefetchTimerRef.current) {
         clearTimeout(prefetchTimerRef.current);
       }
+      audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("timeupdate", onTimeUpdate);
       audio.removeEventListener("durationchange", onDurationChange);
       audio.removeEventListener("waiting", onWaiting);
@@ -481,8 +796,10 @@ export function PlayerProvider({ children }) {
       audio.removeEventListener("pause", onPause);
       audio.removeEventListener("ended", onEnded);
       audio.removeEventListener("error", onError);
+      window.removeEventListener("pagehide", onVisibilityOrHide);
+      document.removeEventListener("visibilitychange", onVisibilityOrHide);
     };
-  }, [loadAndPlaySong, continueWithRandomSongs]);
+  }, [loadAndPlaySong, continueWithRandomSongs, persistPlaybackState]);
 
   // Sync OS / mobile notification center & lock-screen controls via Media Session API
   useEffect(() => {
@@ -606,6 +923,7 @@ export function PlayerProvider({ children }) {
         queue,
         currentIndex,
         currentSong,
+        playbackContext,
         isPlaying,
         isBuffering,
         currentTime,

@@ -42,6 +42,9 @@ export function PlayerBar({ onToggleFavorite }) {
 
   const totalDur = duration || currentSong?.duration || 0;
   const effectiveVolume = muted ? 0 : volume;
+  const currentPos = Math.min(currentTime, totalDur || 0);
+  const progressPct =
+    totalDur > 0 ? Math.min(100, Math.max(0, (currentPos / totalDur) * 100)) : 0;
 
   return (
     <footer className="player-bar" aria-label="Audio player">
@@ -134,13 +137,16 @@ export function PlayerBar({ onToggleFavorite }) {
           </span>
           <input
             type="range"
-            className="range-slider"
+            className="range-slider timeline-slider"
             aria-label="Seek playback position"
             min={0}
             max={totalDur > 0 ? totalDur : 100}
             step={0.5}
-            value={Math.min(currentTime, totalDur || 0)}
+            value={currentPos}
             disabled={!currentSong}
+            style={{
+              background: `linear-gradient(to right, #ffffff ${progressPct}%, rgba(255, 255, 255, 0.22) ${progressPct}%)`,
+            }}
             onChange={(e) => seekTo(Number(e.target.value))}
           />
           <span className="time-label right" data-testid="player-duration">

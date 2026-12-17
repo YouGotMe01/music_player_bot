@@ -3,22 +3,30 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models import Playlist, PlaylistItem, Song
+from app.models import Playlist, PlaylistItem, Setting, Song
 from app.services.metadata import resolve_metadata
+from app.services.tamil_composers import (
+    WIKIPEDIA_TAMIL_DIRECTORS,
+    build_director_matcher,
+    refresh_tamil_directors_from_wikipedia,
+    resolve_song_composers,
+)
 
 logger = logging.getLogger(__name__)
 
 COMPOSER_PREFIX = "composer:"
 UNKNOWN_COMPOSER_KEY = f"{COMPOSER_PREFIX}__unknown__"
 UNKNOWN_COMPOSER_NAME = "Unknown Composer"
+WIKI_DIRECTORS_SETTING_KEY = "wikipedia_tamil_directors_json"
 _PLACEHOLDER_COMPOSERS = {
     "unknown",
     "unknown artist",
@@ -32,7 +40,7 @@ _PLACEHOLDER_COMPOSERS = {
 
 
 def normalize_composer_group(raw_composer: Optional[str]) -> Tuple[str, str]:
-    """Map a track's composer field to (auto_key, display_name)."""
+    """Map a composer name to (auto_key, display_name)."""
     if not raw_composer:
         return UNKNOWN_COMPOSER_KEY, UNKNOWN_COMPOSER_NAME
     cleaned = re.sub(r"\s+", " ", raw_composer).strip(" -|:\t\r\n")
@@ -41,23 +49,60 @@ def normalize_composer_group(raw_composer: Optional[str]) -> Tuple[str, str]:
     return f"{COMPOSER_PREFIX}{cleaned.casefold()}", cleaned
 
 
-async def sync_composer_playlists(session: AsyncSession) -> None:
-    """Ensure auto playlists match every available track's resolved composer (including Unknown Composer)."""
+async def _load_cached_director_names(session: AsyncSession) -> List[str]:
+    row = await session.get(Setting, WIKI_DIRECTORS_SETTING_KEY)
+    if row and row.value:
+        try:
+            data = json.loads(row.value)
+            if isinstance(data, list):
+                return [str(x) for x in data if isinstance(x, str) and x.strip()]
+        except json.JSONDecodeError:
+            pass
+    return list(WIKIPEDIA_TAMIL_DIRECTORS)
+
+
+async def sync_composer_playlists(
+    session: AsyncSession,
+    director_names: Optional[Sequence[str]] = None,
+) -> None:
+    """Create and update composer playlists for every composer whose songs exist in Telegram.
+
+    Preserves user flags (`is_favorite`, `last_played_at`) on existing playlists and maintains an
+    `Unknown Composer` playlist whenever any track lacks a matchable Composer / Music Director.
+    """
+    names_to_use = (
+        list(director_names)
+        if director_names is not None
+        else await _load_cached_director_names(session)
+    )
+    matcher = build_director_matcher(names_to_use)
+
     song_rows = (
         await session.execute(
-            select(Song.id, Song.composer)
+            select(Song.id, Song.title, Song.artist, Song.composer, Song.filename)
             .where(Song.is_available.is_(True))
             .order_by(Song.title.asc(), Song.id.asc())
         )
     ).all()
 
     desired_groups: Dict[str, Tuple[str, List[int]]] = {}
-    for song_id, raw_composer in song_rows:
-        auto_key, display_name = normalize_composer_group(raw_composer)
-        if auto_key not in desired_groups:
-            desired_groups[auto_key] = (display_name, [song_id])
+    for song_id, _title, artist, composer, filename in song_rows:
+        matched_composers = resolve_song_composers(
+            composer=composer,
+            artist=artist,
+            filename=filename,
+            matcher=matcher,
+        )
+        if not matched_composers:
+            group_pairs = [(UNKNOWN_COMPOSER_KEY, UNKNOWN_COMPOSER_NAME)]
         else:
-            desired_groups[auto_key][1].append(song_id)
+            group_pairs = [normalize_composer_group(name) for name in matched_composers]
+
+        for auto_key, display_name in group_pairs:
+            if auto_key not in desired_groups:
+                desired_groups[auto_key] = (display_name, [song_id])
+            elif song_id not in desired_groups[auto_key][1]:
+                desired_groups[auto_key][1].append(song_id)
 
     existing_playlists = (
         await session.execute(
@@ -66,7 +111,6 @@ async def sync_composer_playlists(session: AsyncSession) -> None:
     ).scalars().all()
     by_key: Dict[str, Playlist] = {p.auto_key: p for p in existing_playlists if p.auto_key}
 
-    # Remove auto composer playlists whose songs were deleted or re-assigned elsewhere
     changed = False
     for auto_key, playlist in list(by_key.items()):
         if auto_key not in desired_groups:
@@ -77,11 +121,10 @@ async def sync_composer_playlists(session: AsyncSession) -> None:
     if changed:
         await session.flush()
 
-    # Create missing composer playlists
     for auto_key, (display_name, _song_ids) in desired_groups.items():
         if auto_key not in by_key:
             desc = (
-                "Tracks without a Composer / Music Director tag"
+                "Tracks without a Composer / Music Director match"
                 if auto_key == UNKNOWN_COMPOSER_KEY
                 else f"Songs composed by {display_name}"
             )
@@ -141,10 +184,25 @@ async def enrich_cached_songs_and_sync_composers(
     session_factory: async_sessionmaker[AsyncSession],
     cache_dir: Path,
     artwork_dir: Path,
+    *,
+    refresh_wikipedia: bool = False,
 ) -> None:
-    """Populate composer/album metadata from already-cached audio files and sync composer playlists."""
+    """Populate tags from cached audio files, optionally refresh Wikipedia directors, and sync playlists."""
     try:
+        fetched_directors: Optional[List[str]] = None
+        if refresh_wikipedia:
+            fetched_directors = await refresh_tamil_directors_from_wikipedia()
+
         async with session_factory() as session:
+            if fetched_directors:
+                setting = await session.get(Setting, WIKI_DIRECTORS_SETTING_KEY)
+                encoded = json.dumps(fetched_directors)
+                if setting is None:
+                    session.add(Setting(key=WIKI_DIRECTORS_SETTING_KEY, value=encoded))
+                elif setting.value != encoded:
+                    setting.value = encoded
+                await session.commit()
+
             candidates = (
                 await session.execute(
                     select(Song).where(Song.is_available.is_(True), Song.composer.is_(None))
@@ -184,6 +242,6 @@ async def enrich_cached_songs_and_sync_composers(
                     await asyncio.to_thread(art_path.write_bytes, meta.artwork_bytes)
                     db_song.artwork_reference = f"embedded:{db_song.id}"
 
-            await sync_composer_playlists(session)
+            await sync_composer_playlists(session, director_names=fetched_directors)
     except Exception as exc:
         logger.debug("Startup composer playlist sync skipped/failed: %s", exc)

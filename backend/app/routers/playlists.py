@@ -59,6 +59,7 @@ def _playlist_to_out(
         name=playlist.name,
         description=playlist.description,
         auto_key=playlist.auto_key,
+        is_favorite=bool(playlist.is_favorite),
         song_count=song_count,
         cover_song_id=cover_song_id,
         last_played_at=playlist.last_played_at,
@@ -74,6 +75,7 @@ async def list_playlists(session: AsyncSession = Depends(get_db)):
             select(Playlist).order_by(
                 Playlist.last_played_at.is_(None).asc(),
                 Playlist.last_played_at.desc(),
+                Playlist.is_favorite.desc(),
                 Playlist.updated_at.desc(),
                 Playlist.id.desc(),
             )
@@ -119,6 +121,7 @@ async def get_playlist(playlist_id: int, session: AsyncSession = Depends(get_db)
         name=playlist.name,
         description=playlist.description,
         auto_key=playlist.auto_key,
+        is_favorite=bool(playlist.is_favorite),
         song_count=len(rows),
         cover_song_id=cover_song_id,
         last_played_at=playlist.last_played_at,
@@ -126,6 +129,31 @@ async def get_playlist(playlist_id: int, session: AsyncSession = Depends(get_db)
         updated_at=playlist.updated_at,
         songs=[song_to_out(s, fav_ids) for s in rows],
     )
+
+
+async def _set_playlist_favorite(
+    playlist_id: int, is_favorite: bool, session: AsyncSession
+) -> PlaylistOut:
+    playlist = await session.get(Playlist, playlist_id)
+    if playlist is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Playlist not found")
+    playlist.is_favorite = is_favorite
+    await session.commit()
+    await session.refresh(playlist)
+    counts, covers = await _get_playlist_stats_map(session, playlist.id)
+    return _playlist_to_out(playlist, counts.get(playlist.id, 0), covers.get(playlist.id))
+
+
+@router.post("/{playlist_id}/favorite", response_model=PlaylistOut)
+async def add_playlist_favorite(playlist_id: int, session: AsyncSession = Depends(get_db)):
+    """Pin a playlist (such as a favorite Composer / Music Director) on the Home screen."""
+    return await _set_playlist_favorite(playlist_id, True, session)
+
+
+@router.delete("/{playlist_id}/favorite", response_model=PlaylistOut)
+async def remove_playlist_favorite(playlist_id: int, session: AsyncSession = Depends(get_db)):
+    """Unpin a playlist from favorite status."""
+    return await _set_playlist_favorite(playlist_id, False, session)
 
 
 @router.post("/{playlist_id}/played", response_model=PlaylistOut)

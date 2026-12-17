@@ -1,4 +1,4 @@
-import { Copy, Disc3, ListMusic, Plus, Trash2 } from "lucide-react";
+import { Copy, Disc3, Heart, ListMusic, Plus, Trash2 } from "lucide-react";
 import { ArtworkImage } from "../components/ArtworkImage";
 import { EmptyState } from "../components/EmptyState";
 import { selectComposerPlaylists } from "../utils/playerLogic";
@@ -9,6 +9,7 @@ function PlaylistCardsGrid({
   onOpenPlaylist,
   onDuplicatePlaylist,
   onDeletePlaylist,
+  onTogglePlaylistFavorite,
 }) {
   return (
     <div className="card-grid">
@@ -39,6 +40,17 @@ function PlaylistCardsGrid({
           </button>
 
           <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+            {isComposerGroup && onTogglePlaylistFavorite && (
+              <button
+                type="button"
+                className={pl.is_favorite ? "btn-primary" : "btn-secondary"}
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                aria-label={pl.is_favorite ? `Unfavorite ${pl.name}` : `Favorite ${pl.name}`}
+                onClick={() => onTogglePlaylistFavorite(pl)}
+              >
+                <Heart size={13} fill={pl.is_favorite ? "currentColor" : "none"} />
+              </button>
+            )}
             <button
               type="button"
               className="btn-secondary"
@@ -72,6 +84,7 @@ export function PlaylistsPage({
   onCreatePlaylist,
   onDuplicatePlaylist,
   onDeletePlaylist,
+  onTogglePlaylistFavorite,
 }) {
   const customPlaylists = playlists.filter((pl) => !pl.auto_key);
   const composerPlaylists = selectComposerPlaylists(playlists, 100);
@@ -123,6 +136,7 @@ export function PlaylistsPage({
             onOpenPlaylist={onOpenPlaylist}
             onDuplicatePlaylist={onDuplicatePlaylist}
             onDeletePlaylist={onDeletePlaylist}
+            onTogglePlaylistFavorite={onTogglePlaylistFavorite}
           />
         </section>
       )}
