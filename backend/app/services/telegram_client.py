@@ -35,6 +35,7 @@ class TelegramMediaInfo:
     file_name: Optional[str] = None
     title: Optional[str] = None
     performer: Optional[str] = None
+    caption: Optional[str] = None
     duration: Optional[int] = None
     file_size: Optional[int] = None
     mime_type: Optional[str] = None
@@ -121,6 +122,7 @@ def _extract_media_info_from_message(msg, fallback_chat_id: int, msg_id: int) ->
         or (f"voice_{msg.id}.ogg" if voice else None),
         title=getattr(audio, "title", None) if audio else None,
         performer=getattr(audio, "performer", None) if audio else None,
+        caption=getattr(msg, "caption", None),
         duration=getattr(media_obj, "duration", None),
         file_size=getattr(media_obj, "file_size", None),
         mime_type=getattr(media_obj, "mime_type", None),
@@ -316,7 +318,7 @@ class PyroforkTelegramClient:
         url = self.settings.web_app_url.strip()
         if not url:
             return (
-                "WaveVault Web UI URL is not configured yet.\n\n"
+                "Isaimini Web UI URL is not configured yet.\n\n"
                 "Set `WEB_APP_URL=https://your-domain.com` in `.env` (or use a quick HTTPS tunnel "
                 "like `cloudflared tunnel --url http://127.0.0.1:8000`) and restart the server.\n\n"
                 "Telegram Mini Apps and inline buttons require a public HTTPS URL.",
@@ -330,7 +332,7 @@ class PyroforkTelegramClient:
                     [InlineKeyboardButton("Open in Browser", url=url)],
                 ]
             )
-            return ("Tap below to open your WaveVault music player:", markup)
+            return ("Tap below to open your Isaimini music player:", markup)
 
         # Non-HTTPS URL (e.g. local/plain HTTP): Telegram rejects localhost/HTTP in WebAppInfo
         is_local = "localhost" in url or "127.0.0.1" in url
@@ -339,19 +341,19 @@ class PyroforkTelegramClient:
                 [[InlineKeyboardButton("Open Web Player", url=url)]]
             )
             return (
-                "Tap below to open WaveVault (Telegram Mini App requires HTTPS):",
+                "Tap below to open Isaimini (Telegram Mini App requires HTTPS):",
                 markup,
             )
 
         return (
-            f"WaveVault local URL: `{url}`\n\n"
+            f"Isaimini local URL: `{url}`\n\n"
             "Telegram Mini Apps and inline URL buttons require an `https://` URL. "
             "Expose port 8000 over HTTPS (Caddy domain or Cloudflare Tunnel) and set `WEB_APP_URL` in `.env`.",
             None,
         )
 
     def _register_bot_command_handlers(self, client) -> None:
-        """Register /start and /open handlers to launch the WaveVault Web UI / Mini App."""
+        """Register /start and /open handlers to launch the Isaimini Web UI / Mini App."""
         from pyrogram import filters
 
         @client.on_message(filters.private & filters.command(["start", "open"]))
@@ -359,7 +361,7 @@ class PyroforkTelegramClient:
             admin_id = self.settings.admin_user_id
             uid = getattr(getattr(msg, "from_user", None), "id", None)
             if admin_id is not None and uid != admin_id:
-                await msg.reply_text("Unauthorized. This is a private WaveVault bot.")
+                await msg.reply_text("Unauthorized. This is a private Isaimini bot.")
                 return
 
             text, markup = self.build_open_reply()
@@ -368,7 +370,7 @@ class PyroforkTelegramClient:
             except Exception as exc:
                 logger.warning("Failed to send /open keyboard (%s); falling back to text.", exc)
                 url = self.settings.web_app_url.strip()
-                fallback = f"Open WaveVault: {url}" if url else text
+                fallback = f"Open Isaimini: {url}" if url else text
                 await msg.reply_text(fallback, disable_web_page_preview=True)
 
     async def _configure_bot_menu(self, client) -> None:
@@ -377,7 +379,7 @@ class PyroforkTelegramClient:
 
         try:
             await client.set_bot_commands(
-                [BotCommand("open", "Open WaveVault Music Player")]
+                [BotCommand("open", "Open Isaimini Music Player")]
             )
         except Exception as exc:
             logger.debug("Could not set bot commands: %s", exc)
@@ -386,7 +388,7 @@ class PyroforkTelegramClient:
         if url.startswith("https://"):
             try:
                 await client.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(text="WaveVault", web_app=WebAppInfo(url=url))
+                    menu_button=MenuButtonWebApp(text="Isaimini", web_app=WebAppInfo(url=url))
                 )
             except Exception as exc:
                 logger.debug("Could not set chat menu button: %s", exc)

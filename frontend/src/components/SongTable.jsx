@@ -19,9 +19,15 @@ export function SongTable({
   onAddToPlaylistClick,
   onRemoveFromPlaylist = null,
   onMoveSong = null,
+  onTrackPlay = null,
 }) {
   const { currentSong, isPlaying, playSong, togglePlayPause, addToQueue, playNextInQueue } =
     usePlayer();
+
+  const handlePlay = (song) => {
+    playSong(song, songs);
+    onTrackPlay?.(song);
+  };
 
   if (!songs || songs.length === 0) return null;
 
@@ -31,7 +37,7 @@ export function SongTable({
         <span>#</span>
         <span>Title</span>
         <span className="song-album-col">Album</span>
-        <span style={{ textAlign: "right" }}>Time</span>
+        <span className="song-duration" style={{ textAlign: "right" }}>Time</span>
         <span style={{ textAlign: "right" }}>Actions</span>
       </div>
 
@@ -49,7 +55,7 @@ export function SongTable({
                 type="button"
                 className="icon-btn"
                 aria-label={isCurrent && isPlaying ? `Pause ${song.title}` : `Play ${song.title}`}
-                onClick={() => (isCurrent ? togglePlayPause() : playSong(song, songs))}
+                onClick={() => (isCurrent ? togglePlayPause() : handlePlay(song))}
               >
                 {isCurrent && isPlaying ? (
                   <Pause size={15} fill="currentColor" />
@@ -67,7 +73,7 @@ export function SongTable({
                 type="button"
                 className="song-title-wrap"
                 style={{ textAlign: "left" }}
-                onClick={() => playSong(song, songs)}
+                onClick={() => handlePlay(song)}
               >
                 <span className="song-title-text">{song.title}</span>
                 <span className="song-artist-text">{song.artist}</span>

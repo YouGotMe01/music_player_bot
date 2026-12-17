@@ -1,4 +1,4 @@
-# WaveVault — Telegram-Powered Personal Music Streaming Platform
+# Isaimini — Telegram-Powered Personal Music Streaming Platform
 
 A lightweight, self-hosted, dark-themed personal music streaming web application backed by private Telegram channels.
 

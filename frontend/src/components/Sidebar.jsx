@@ -18,11 +18,12 @@ export function Sidebar({
   onLogout,
   username,
 }) {
+  const customPlaylists = playlists.filter((pl) => !pl.auto_key);
   return (
     <aside className="sidebar" aria-label="Primary navigation">
       <div className="brand">
         <Disc3 size={24} className="brand-icon" />
-        <span>WaveVault</span>
+        <span>Isaimini</span>
       </div>
 
       <nav className="nav-list">
@@ -81,12 +82,12 @@ export function Sidebar({
         </div>
 
         <div className="playlist-nav-scroll">
-          {playlists.length === 0 ? (
+          {customPlaylists.length === 0 ? (
             <div style={{ padding: "8px 12px", fontSize: 12, color: "var(--text-muted)" }}>
               No playlists yet
             </div>
           ) : (
-            playlists.map((pl) => (
+            customPlaylists.map((pl) => (
               <button
                 key={pl.id}
                 type="button"

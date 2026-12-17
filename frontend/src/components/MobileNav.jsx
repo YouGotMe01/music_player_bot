@@ -14,7 +14,9 @@ export function MobileNav({ activeRoute, onNavigate }) {
     <nav className="mobile-nav" aria-label="Mobile navigation">
       {items.map(({ id, label, Icon }) => {
         const isActive =
-          activeRoute === id || (id === "playlists" && activeRoute.startsWith("playlist:"));
+          activeRoute === id ||
+          (id === "playlists" && activeRoute.startsWith("playlist:")) ||
+          (id === "search" && activeRoute.startsWith("album:"));
         return (
           <button
             key={id}

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.models import Setting, Song
+from app.services.auto_playlists import sync_composer_playlists
 from app.services.metadata import is_supported_audio, resolve_metadata
 from app.services.telegram_client import TelegramMediaInfo, TelegramProvider, TelegramUnavailableError
 
@@ -118,6 +119,7 @@ class ChannelIndexer:
                 self.progress.finished_at = datetime.now(timezone.utc).isoformat()
 
                 async with self.session_factory() as session:
+                    await sync_composer_playlists(session)
                     await self._set_setting(session, "last_sync_at", self.progress.finished_at)
                     await self._set_setting(session, "last_sync_status", status_msg)
                     await session.commit()
@@ -249,6 +251,7 @@ class ChannelIndexer:
                 filename=filename,
                 telegram_title=media_info.title,
                 telegram_performer=media_info.performer,
+                telegram_caption=media_info.caption,
                 telegram_duration=media_info.duration,
                 telegram_mime_type=media_info.mime_type,
                 embedded_file_path=None,
@@ -267,6 +270,10 @@ class ChannelIndexer:
                 existing_msg.is_available = True
                 if meta.duration and not existing_msg.duration:
                     existing_msg.duration = meta.duration
+                if meta.composer and not existing_msg.composer:
+                    existing_msg.composer = meta.composer
+                if meta.album and meta.album != "Unknown Album" and existing_msg.album == "Unknown Album":
+                    existing_msg.album = meta.album
                 if media_info.has_thumb and not existing_msg.artwork_reference:
                     existing_msg.artwork_reference = media_info.thumb_file_id
                 self.progress.updated += 1
@@ -294,6 +301,7 @@ class ChannelIndexer:
                 title=meta.title,
                 artist=meta.artist,
                 album=meta.album,
+                composer=meta.composer,
                 duration=meta.duration,
                 file_size=media_info.file_size,
                 mime_type=meta.mime_type,

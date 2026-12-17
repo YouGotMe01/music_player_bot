@@ -28,7 +28,7 @@ export function LoginPage() {
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <Disc3 size={28} className="brand-icon" />
           <div>
-            <h1 style={{ margin: 0, fontSize: 22 }}>WaveVault</h1>
+            <h1 style={{ margin: 0, fontSize: 22 }}>Isaimini</h1>
             <p style={{ margin: "2px 0 0", fontSize: 13, color: "var(--text-secondary)" }}>
               Personal Telegram Music Library
             </p>

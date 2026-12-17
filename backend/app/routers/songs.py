@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import build_fts5_match_query
 from app.models import Song
 from app.routers.deps import get_cache_manager, get_db, get_favorite_song_ids, song_to_out
-from app.schemas import PaginatedSongsResponse, SongOut
+from app.schemas import AlbumDetailOut, AlbumOut, PaginatedSongsResponse, SongOut
 from app.security import require_current_user
 from app.services.cache import AudioCacheManager, CacheFullError
 from app.services.metadata import guess_mime_type
@@ -98,6 +98,7 @@ async def search_songs(
                 Song.title.ilike(pattern),
                 Song.artist.ilike(pattern),
                 Song.album.ilike(pattern),
+                Song.composer.ilike(pattern),
                 Song.filename.ilike(pattern),
             )
         )
@@ -138,13 +139,14 @@ async def search_suggestions(
     pattern = f"%{q.strip()}%"
     rows = (
         await session.execute(
-            select(Song.title, Song.artist, Song.album)
+            select(Song.title, Song.artist, Song.album, Song.composer)
             .where(
                 Song.is_available.is_(True),
                 or_(
                     Song.title.ilike(pattern),
                     Song.artist.ilike(pattern),
                     Song.album.ilike(pattern),
+                    Song.composer.ilike(pattern),
                 ),
             )
             .limit(40)
@@ -154,15 +156,155 @@ async def search_suggestions(
     q_lower = q.strip().lower()
     suggestions: list[str] = []
     seen: set[str] = set()
-    for title, artist, album in rows:
-        for candidate in (title, artist, album):
+    for title, artist, album, composer in rows:
+        for candidate in (title, artist, album, composer):
             if candidate and q_lower in candidate.lower() and candidate not in seen:
-                if candidate not in ("Unknown Artist", "Unknown Album"):
+                if candidate not in ("Unknown Artist", "Unknown Album", "Unknown Composer"):
                     suggestions.append(candidate)
                     seen.add(candidate)
                     if len(suggestions) >= limit:
                         return suggestions
     return suggestions
+
+
+def _album_subtitle(composers: list[str], artists: list[str]) -> str:
+    unique_composers = [c for c in dict.fromkeys(composers) if c]
+    if unique_composers:
+        return ", ".join(unique_composers[:2])
+    unique_artists = [
+        a for a in dict.fromkeys(artists) if a and a.casefold() != "unknown artist"
+    ]
+    return ", ".join(unique_artists[:2]) if unique_artists else "Unknown Artist"
+
+
+@router.get("/api/albums", response_model=list[AlbumOut])
+async def list_albums(
+    q: str = Query(default="", max_length=200),
+    limit: int = Query(default=40, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: AsyncSession = Depends(get_db),
+):
+    """Group available tracks by movie / album name with optional search across album, composer, and artist."""
+    rows = (
+        await session.execute(
+            select(
+                Song.id,
+                Song.album,
+                Song.artist,
+                Song.composer,
+                Song.duration,
+                Song.artwork_reference,
+            )
+            .where(Song.is_available.is_(True))
+            .order_by(Song.id.asc())
+        )
+    ).all()
+
+    cleaned_q = q.strip().casefold()
+    words = [w for w in cleaned_q.split() if w]
+    include_unknown = "unknown" in words
+
+    grouped: dict[str, dict] = {}
+    for song_id, album, artist, composer, duration, artwork_ref in rows:
+        name = (album or "").strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key == "unknown album" and not include_unknown:
+            continue
+        bucket = grouped.get(key)
+        if bucket is None:
+            bucket = {
+                "name": name,
+                "composers": [],
+                "artists": [],
+                "song_count": 0,
+                "total_duration": 0,
+                "cover_song_id": None,
+                "latest_song_id": song_id,
+            }
+            grouped[key] = bucket
+        bucket["song_count"] += 1
+        bucket["total_duration"] += int(duration or 0)
+        bucket["latest_song_id"] = max(bucket["latest_song_id"], song_id)
+        if composer:
+            bucket["composers"].append(composer)
+        if artist:
+            bucket["artists"].append(artist)
+        if bucket["cover_song_id"] is None and artwork_ref:
+            bucket["cover_song_id"] = song_id
+
+    albums: list[tuple[tuple, AlbumOut]] = []
+    for bucket in grouped.values():
+        subtitle = _album_subtitle(bucket["composers"], bucket["artists"])
+        if words:
+            haystack = " ".join(
+                [bucket["name"], *bucket["composers"], *bucket["artists"]]
+            ).casefold()
+            if not all(w in haystack for w in words):
+                continue
+            name_match = 0 if all(w in bucket["name"].casefold() for w in words) else 1
+        else:
+            name_match = 0
+
+        sort_key = (
+            name_match,
+            0 if bucket["cover_song_id"] is not None else 1,
+            -bucket["song_count"],
+            -bucket["latest_song_id"],
+            bucket["name"].casefold(),
+        )
+        albums.append(
+            (
+                sort_key,
+                AlbumOut(
+                    name=bucket["name"],
+                    subtitle=subtitle,
+                    song_count=bucket["song_count"],
+                    total_duration_seconds=bucket["total_duration"],
+                    cover_song_id=bucket["cover_song_id"],
+                ),
+            )
+        )
+
+    albums.sort(key=lambda item: item[0])
+    return [item[1] for item in albums[offset : offset + limit]]
+
+
+@router.get("/api/albums/detail", response_model=AlbumDetailOut)
+async def get_album_detail(
+    name: str = Query(min_length=1, max_length=512),
+    session: AsyncSession = Depends(get_db),
+):
+    """Return all available songs belonging to a movie / album name."""
+    target = name.strip().lower()
+    rows = (
+        await session.execute(
+            select(Song)
+            .where(
+                Song.is_available.is_(True),
+                func.lower(func.trim(Song.album)) == target,
+            )
+            .order_by(Song.id.asc())
+        )
+    ).scalars().all()
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Album not found")
+
+    fav_ids = await get_favorite_song_ids(session, (s.id for s in rows))
+    cover_song_id = next((s.id for s in rows if s.artwork_reference), None)
+    subtitle = _album_subtitle(
+        [s.composer for s in rows if s.composer],
+        [s.artist for s in rows if s.artist],
+    )
+    return AlbumDetailOut(
+        name=rows[0].album.strip() or name.strip(),
+        subtitle=subtitle,
+        song_count=len(rows),
+        total_duration_seconds=sum(int(s.duration or 0) for s in rows),
+        cover_song_id=cover_song_id,
+        songs=[song_to_out(s, fav_ids) for s in rows],
+    )
 
 
 @router.get("/api/songs/{song_id}", response_model=SongOut)

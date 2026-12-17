@@ -69,7 +69,7 @@ export function buildMediaMetadataPayload(song, origin = "") {
   return {
     title: song.title || "Untitled Track",
     artist: song.artist || "Unknown Artist",
-    album: song.album || "WaveVault",
+    album: song.album || "Isaimini",
     artwork,
   };
 }
@@ -86,4 +86,36 @@ export function appendRandomSongsToQueue(queue, randomSongs, maxHistoryKeep = 50
     queue: [...trimmed, ...randomSongs],
     firstNewIndex,
   };
+}
+
+export function selectHomePlaylists(playlists, maxCount = 6) {
+  if (!Array.isArray(playlists) || playlists.length === 0) return [];
+  const played = playlists
+    .filter((p) => Boolean(p?.last_played_at))
+    .sort((a, b) => new Date(b.last_played_at).getTime() - new Date(a.last_played_at).getTime());
+  if (played.length > 0) {
+    return played.slice(0, maxCount);
+  }
+  const customNonEmpty = playlists.filter((p) => !p?.auto_key && (p?.song_count || 0) > 0);
+  if (customNonEmpty.length > 0) {
+    return customNonEmpty.slice(0, Math.min(4, maxCount));
+  }
+  const customAll = playlists.filter((p) => !p?.auto_key);
+  return customAll.slice(0, Math.min(4, maxCount));
+}
+
+export function selectComposerPlaylists(playlists, maxCount = 8) {
+  if (!Array.isArray(playlists) || playlists.length === 0) return [];
+  const composers = playlists.filter(
+    (p) => typeof p?.auto_key === "string" && p.auto_key.startsWith("composer:") && (p?.song_count || 0) > 0
+  );
+  composers.sort((a, b) => {
+    const aUnknown = a.auto_key === "composer:__unknown__" ? 1 : 0;
+    const bUnknown = b.auto_key === "composer:__unknown__" ? 1 : 0;
+    if (aUnknown !== bUnknown) return aUnknown - bUnknown;
+    const countDiff = (b.song_count || 0) - (a.song_count || 0);
+    if (countDiff !== 0) return countDiff;
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  });
+  return composers.slice(0, maxCount);
 }

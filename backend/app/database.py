@@ -93,10 +93,33 @@ def create_engine_and_sessionmaker(
     return engine, session_factory
 
 
+async def _migrate_legacy_columns(conn) -> None:
+    """Safely add new schema columns on pre-existing SQLite databases."""
+    songs_cols = await conn.execute(text("PRAGMA table_info(songs)"))
+    songs_col_names = {row[1] for row in songs_cols.fetchall()}
+    if songs_col_names and "composer" not in songs_col_names:
+        await conn.execute(text("ALTER TABLE songs ADD COLUMN composer VARCHAR(512)"))
+    await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_songs_composer ON songs (composer)"))
+
+    cols = await conn.execute(text("PRAGMA table_info(playlists)"))
+    col_names = {row[1] for row in cols.fetchall()}
+    if col_names and "last_played_at" not in col_names:
+        await conn.execute(text("ALTER TABLE playlists ADD COLUMN last_played_at DATETIME"))
+    if col_names and "auto_key" not in col_names:
+        await conn.execute(text("ALTER TABLE playlists ADD COLUMN auto_key VARCHAR(255)"))
+    await conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_playlists_last_played ON playlists (last_played_at)")
+    )
+    await conn.execute(
+        text("CREATE UNIQUE INDEX IF NOT EXISTS uq_playlists_auto_key ON playlists (auto_key)")
+    )
+
+
 async def init_db(engine: AsyncEngine) -> None:
     """Initialize database tables, indexes, and FTS5 virtual table + triggers."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await _migrate_legacy_columns(conn)
         for stmt in FTS5_STATEMENTS:
             await conn.execute(text(stmt))
 

@@ -1,5 +1,7 @@
 """Playlist CRUD, song membership, reordering, and duplication endpoints."""
 
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,37 +25,63 @@ router = APIRouter(
 )
 
 
-async def _playlist_song_count(session: AsyncSession, playlist_id: int) -> int:
-    return (
-        await session.scalar(
-            select(func.count(PlaylistItem.id)).where(PlaylistItem.playlist_id == playlist_id)
+async def _get_playlist_stats_map(
+    session: AsyncSession, playlist_id: Optional[int] = None
+) -> tuple[dict[int, int], dict[int, int]]:
+    """Return song_count and first artwork-bearing cover_song_id per playlist."""
+    stmt = (
+        select(PlaylistItem.playlist_id, Song.id, Song.artwork_reference)
+        .join(Song, PlaylistItem.song_id == Song.id)
+        .order_by(
+            PlaylistItem.playlist_id.asc(),
+            PlaylistItem.position.asc(),
+            PlaylistItem.id.asc(),
         )
-        or 0
+    )
+    if playlist_id is not None:
+        stmt = stmt.where(PlaylistItem.playlist_id == playlist_id)
+
+    rows = (await session.execute(stmt)).all()
+    counts: dict[int, int] = {}
+    covers: dict[int, int] = {}
+    for pid, song_id, artwork_ref in rows:
+        counts[pid] = counts.get(pid, 0) + 1
+        if pid not in covers and artwork_ref:
+            covers[pid] = song_id
+    return counts, covers
+
+
+def _playlist_to_out(
+    playlist: Playlist, song_count: int = 0, cover_song_id: Optional[int] = None
+) -> PlaylistOut:
+    return PlaylistOut(
+        id=playlist.id,
+        name=playlist.name,
+        description=playlist.description,
+        auto_key=playlist.auto_key,
+        song_count=song_count,
+        cover_song_id=cover_song_id,
+        last_played_at=playlist.last_played_at,
+        created_at=playlist.created_at,
+        updated_at=playlist.updated_at,
     )
 
 
 @router.get("", response_model=list[PlaylistOut])
 async def list_playlists(session: AsyncSession = Depends(get_db)):
     playlists = (
-        await session.execute(select(Playlist).order_by(Playlist.updated_at.desc(), Playlist.id.desc()))
-    ).scalars().all()
-    counts_rows = (
         await session.execute(
-            select(PlaylistItem.playlist_id, func.count(PlaylistItem.id)).group_by(
-                PlaylistItem.playlist_id
+            select(Playlist).order_by(
+                Playlist.last_played_at.is_(None).asc(),
+                Playlist.last_played_at.desc(),
+                Playlist.updated_at.desc(),
+                Playlist.id.desc(),
             )
         )
-    ).all()
-    counts = {pid: cnt for pid, cnt in counts_rows}
+    ).scalars().all()
+    counts, covers = await _get_playlist_stats_map(session)
     return [
-        PlaylistOut(
-            id=p.id,
-            name=p.name,
-            description=p.description,
-            song_count=counts.get(p.id, 0),
-            created_at=p.created_at,
-            updated_at=p.updated_at,
-        )
+        _playlist_to_out(p, counts.get(p.id, 0), covers.get(p.id))
         for p in playlists
     ]
 
@@ -67,14 +95,7 @@ async def create_playlist(
     session.add(playlist)
     await session.commit()
     await session.refresh(playlist)
-    return PlaylistOut(
-        id=playlist.id,
-        name=playlist.name,
-        description=playlist.description,
-        song_count=0,
-        created_at=playlist.created_at,
-        updated_at=playlist.updated_at,
-    )
+    return _playlist_to_out(playlist, 0, None)
 
 
 @router.get("/{playlist_id}", response_model=PlaylistDetailOut)
@@ -92,15 +113,32 @@ async def get_playlist(playlist_id: int, session: AsyncSession = Depends(get_db)
         )
     ).scalars().all()
     fav_ids = await get_favorite_song_ids(session, (s.id for s in rows))
+    cover_song_id = next((s.id for s in rows if s.artwork_reference), None)
     return PlaylistDetailOut(
         id=playlist.id,
         name=playlist.name,
         description=playlist.description,
+        auto_key=playlist.auto_key,
         song_count=len(rows),
+        cover_song_id=cover_song_id,
+        last_played_at=playlist.last_played_at,
         created_at=playlist.created_at,
         updated_at=playlist.updated_at,
         songs=[song_to_out(s, fav_ids) for s in rows],
     )
+
+
+@router.post("/{playlist_id}/played", response_model=PlaylistOut)
+async def mark_playlist_played(playlist_id: int, session: AsyncSession = Depends(get_db)):
+    """Record when a playlist was last played so Home keeps recently played playlists on top."""
+    playlist = await session.get(Playlist, playlist_id)
+    if playlist is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Playlist not found")
+    playlist.last_played_at = utc_now()
+    await session.commit()
+    await session.refresh(playlist)
+    counts, covers = await _get_playlist_stats_map(session, playlist.id)
+    return _playlist_to_out(playlist, counts.get(playlist.id, 0), covers.get(playlist.id))
 
 
 @router.patch("/{playlist_id}", response_model=PlaylistOut)
@@ -120,15 +158,8 @@ async def update_playlist(
     playlist.updated_at = utc_now()
     await session.commit()
     await session.refresh(playlist)
-    count = await _playlist_song_count(session, playlist.id)
-    return PlaylistOut(
-        id=playlist.id,
-        name=playlist.name,
-        description=playlist.description,
-        song_count=count,
-        created_at=playlist.created_at,
-        updated_at=playlist.updated_at,
-    )
+    counts, covers = await _get_playlist_stats_map(session, playlist.id)
+    return _playlist_to_out(playlist, counts.get(playlist.id, 0), covers.get(playlist.id))
 
 
 @router.delete("/{playlist_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -278,11 +309,5 @@ async def duplicate_playlist(playlist_id: int, session: AsyncSession = Depends(g
         )
     await session.commit()
     await session.refresh(copy)
-    return PlaylistOut(
-        id=copy.id,
-        name=copy.name,
-        description=copy.description,
-        song_count=len(source_items),
-        created_at=copy.created_at,
-        updated_at=copy.updated_at,
-    )
+    counts, covers = await _get_playlist_stats_map(session, copy.id)
+    return _playlist_to_out(copy, counts.get(copy.id, len(source_items)), covers.get(copy.id))

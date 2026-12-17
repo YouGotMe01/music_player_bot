@@ -6,7 +6,7 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   await page.goto("/");
 
   // 1. Login validation & authentication
-  await expect(page.getByRole("heading", { name: "WaveVault" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Isaimini" })).toBeVisible();
   await page.getByLabel("Username").fill("admin");
   await page.getByLabel("Password").fill("wrongpass");
   await page.getByRole("button", { name: "Sign In" }).click();
@@ -104,6 +104,33 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   await expect(page.getByText("Starlight")).toBeVisible();
   await page.getByRole("button", { name: "Remove Starlight from playlist", exact: true }).click();
   await expect(page.getByText("This playlist is empty")).toBeVisible();
+
+  // 8. Re-add song, play playlist, and verify Home places recently played playlists above compact recent songs
+  await page.getByRole("button", { name: "Your Library", exact: true }).click();
+  await page.getByRole("button", { name: "Add Starlight to playlist", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /Roadtrip Mix/ }).click();
+  await page.getByLabel("Primary navigation").getByRole("button", { name: "Roadtrip Mix", exact: true }).click();
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+
+  await page.getByLabel("Primary navigation").getByRole("button", { name: "Home", exact: true }).click();
+  const playlistsSection = page.getByTestId("home-playlists-section");
+  const recentSongsSection = page.getByTestId("home-recent-songs-section");
+  const composerSection = page.getByTestId("home-composer-playlists-section");
+  await expect(playlistsSection).toBeVisible();
+  await expect(recentSongsSection).toBeVisible();
+  await expect(composerSection).toBeVisible();
+  await expect(playlistsSection.getByText("Roadtrip Mix")).toBeVisible();
+  await expect(composerSection.getByText("Unknown Composer")).toBeVisible();
+
+  const plBox = await playlistsSection.boundingBox();
+  const rsBox = await recentSongsSection.boundingBox();
+  const compBox = await composerSection.boundingBox();
+  expect(plBox.y).toBeLessThan(rsBox.y);
+  expect(rsBox.y).toBeLessThan(compBox.y);
+
+  const firstRecentCard = recentSongsSection.locator(".recent-song-card").first();
+  const cardBox = await firstRecentCard.boundingBox();
+  expect(cardBox.width).toBeLessThanOrEqual(165);
 });
 
 test("mobile viewport layout fits cleanly without horizontal overflow", async ({ page }) => {
@@ -126,6 +153,18 @@ test("mobile viewport layout fits cleanly without horizontal overflow", async ({
     () => document.documentElement.scrollWidth > window.innerWidth
   );
   expect(hasOverflow).toBe(false);
+
+  // Home playlists appear on top with compact recent song cards on mobile too
+  await mobileNav.getByRole("button", { name: "Home" }).click();
+  const playlistsSection = page.getByTestId("home-playlists-section");
+  const recentSongsSection = page.getByTestId("home-recent-songs-section");
+  if ((await playlistsSection.count()) > 0 && (await recentSongsSection.count()) > 0) {
+    const plBox = await playlistsSection.boundingBox();
+    const rsBox = await recentSongsSection.boundingBox();
+    expect(plBox.y).toBeLessThan(rsBox.y);
+    const cardBox = await recentSongsSection.locator(".recent-song-card").first().boundingBox();
+    expect(cardBox.width).toBeLessThanOrEqual(140);
+  }
 
   await mobileNav.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("button", { name: /Logout/ })).toBeVisible();

@@ -45,6 +45,9 @@ class Song(Base):
     album: Mapped[str] = mapped_column(
         String(512), nullable=False, default="Unknown Album", index=True
     )
+    composer: Mapped[Optional[str]] = mapped_column(
+        String(512), nullable=True, default=None, index=True
+    )
     duration: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     file_size: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     mime_type: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
@@ -81,6 +84,12 @@ class Playlist(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    auto_key: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, unique=True, default=None, index=True
+    )
+    last_played_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )

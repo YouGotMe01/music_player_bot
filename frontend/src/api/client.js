@@ -74,6 +74,10 @@ export const api = {
     request(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
   searchSuggestions: (q) =>
     request(`/api/search/suggestions?q=${encodeURIComponent(q)}`),
+  getAlbums: ({ q = "", limit = 40, offset = 0 } = {}) =>
+    request(`/api/albums?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
+  getAlbumDetail: (name) =>
+    request(`/api/albums/detail?name=${encodeURIComponent(name)}`),
   prefetchSong: (songId) =>
     request(`/api/songs/${songId}/prefetch`, { method: "POST" }),
 
@@ -99,6 +103,8 @@ export const api = {
     }),
   duplicatePlaylist: (playlistId) =>
     request(`/api/playlists/${playlistId}/duplicate`, { method: "POST" }),
+  markPlaylistPlayed: (playlistId) =>
+    request(`/api/playlists/${playlistId}/played`, { method: "POST" }),
 
   // Favorites
   getFavorites: () => request("/api/favorites"),

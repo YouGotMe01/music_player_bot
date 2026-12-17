@@ -3,7 +3,7 @@
 import struct
 from pathlib import Path
 
-from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1
+from mutagen.id3 import APIC, ID3, TALB, TCOM, TIT2, TPE1
 
 from app.services.metadata import (
     guess_mime_type,
@@ -13,7 +13,9 @@ from app.services.metadata import (
 )
 
 
-def _create_minimal_mp3_with_id3(path: Path, title: str, artist: str, album: str, cover: bytes = b"") -> None:
+def _create_minimal_mp3_with_id3(
+    path: Path, title: str, artist: str, album: str, composer: str = "", cover: bytes = b""
+) -> None:
     """Create a valid minimal MP3 frame with ID3v2 tags for testing."""
     # Valid MPEG1 Layer3 128kbps 44100Hz frame header (0xFF 0xFB 0x90 0x00) + 413 bytes padding = 417 bytes
     frame = b"\xff\xfb\x90\x00" + b"\x00" * 413
@@ -22,6 +24,8 @@ def _create_minimal_mp3_with_id3(path: Path, title: str, artist: str, album: str
     tags.add(TIT2(encoding=3, text=title))
     tags.add(TPE1(encoding=3, text=artist))
     tags.add(TALB(encoding=3, text=album))
+    if composer:
+        tags.add(TCOM(encoding=3, text=composer))
     if cover:
         tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=cover))
     tags.save(path)
@@ -63,6 +67,7 @@ def test_metadata_priority_embedded_over_filename_over_telegram(tmp_path: Path):
         title="Embedded Title",
         artist="Embedded Artist",
         album="Embedded Album",
+        composer="Anirudh Ravichander",
         cover=b"\xff\xd8\xff\xe0FAKEJPEG",
     )
 
@@ -78,6 +83,7 @@ def test_metadata_priority_embedded_over_filename_over_telegram(tmp_path: Path):
     assert meta.title == "Embedded Title"
     assert meta.artist == "Embedded Artist"
     assert meta.album == "Embedded Album"
+    assert meta.composer == "Anirudh Ravichander"
     assert meta.artwork_bytes == b"\xff\xd8\xff\xe0FAKEJPEG"
     assert meta.artwork_mime == "image/jpeg"
     assert meta.mime_type == "audio/mpeg"

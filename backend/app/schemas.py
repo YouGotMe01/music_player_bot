@@ -24,6 +24,7 @@ class SongOut(BaseModel):
     title: str
     artist: str
     album: str
+    composer: Optional[str] = None
     duration: Optional[int] = None
     file_size: Optional[int] = None
     mime_type: Optional[str] = None
@@ -96,12 +97,27 @@ class PlaylistOut(BaseModel):
     id: int
     name: str
     description: str
+    auto_key: Optional[str] = None
     song_count: int = 0
+    cover_song_id: Optional[int] = None
+    last_played_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
 
 class PlaylistDetailOut(PlaylistOut):
+    songs: List[SongOut] = Field(default_factory=list)
+
+
+class AlbumOut(BaseModel):
+    name: str
+    subtitle: str = ""
+    song_count: int = 0
+    total_duration_seconds: int = 0
+    cover_song_id: Optional[int] = None
+
+
+class AlbumDetailOut(AlbumOut):
     songs: List[SongOut] = Field(default_factory=list)
 
 

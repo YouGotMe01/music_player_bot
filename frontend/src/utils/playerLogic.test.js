@@ -8,6 +8,8 @@ import {
   getPrevTrackIndex,
   insertSongNext,
   removeSongAtIndex,
+  selectComposerPlaylists,
+  selectHomePlaylists,
 } from "./playerLogic.js";
 
 const tracks = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
@@ -75,4 +77,41 @@ test("appendRandomSongsToQueue appends tracks and bounds old history", () => {
     [2, 3, 4, 5]
   );
   assert.equal(firstNewIndex, 2);
+});
+
+test("selectHomePlaylists prioritizes recently played playlists and falls back gracefully", () => {
+  assert.deepEqual(selectHomePlaylists([]), []);
+
+  const unplayed = [
+    { id: 1, song_count: 0, last_played_at: null },
+    { id: 2, song_count: 4, last_played_at: null },
+    { id: 3, song_count: 2, last_played_at: null },
+  ];
+  assert.deepEqual(
+    selectHomePlaylists(unplayed).map((p) => p.id),
+    [2, 3]
+  );
+
+  const mixed = [
+    { id: 1, song_count: 4, last_played_at: "2026-12-10T10:00:00Z" },
+    { id: 2, song_count: 5, last_played_at: null },
+    { id: 3, song_count: 2, last_played_at: "2026-12-12T10:00:00Z" },
+  ];
+  assert.deepEqual(
+    selectHomePlaylists(mixed).map((p) => p.id),
+    [3, 1]
+  );
+});
+
+test("selectComposerPlaylists orders real composers by track count and keeps Unknown Composer last", () => {
+  const pls = [
+    { id: 1, name: "My Mix", auto_key: null, song_count: 10 },
+    { id: 2, name: "Unknown Composer", auto_key: "composer:__unknown__", song_count: 20 },
+    { id: 3, name: "Sushin Shyam", auto_key: "composer:sushin shyam", song_count: 4 },
+    { id: 4, name: "Anirudh Ravichander", auto_key: "composer:anirudh ravichander", song_count: 9 },
+  ];
+  assert.deepEqual(
+    selectComposerPlaylists(pls).map((p) => p.id),
+    [4, 3, 2]
+  );
 });

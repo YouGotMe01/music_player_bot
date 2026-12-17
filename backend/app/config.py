@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     admin_user_id: Optional[int] = Field(default=None, description="Optional Telegram admin user ID")
     web_app_url: str = Field(
         default="",
-        description="Public HTTPS URL of the WaveVault Web UI for Telegram /open Mini App",
+        description="Public HTTPS URL of the Isaimini Web UI for Telegram /open Mini App",
     )
     telegram_proxy: str = Field(
         default="",

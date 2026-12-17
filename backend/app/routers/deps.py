@@ -54,6 +54,7 @@ def song_to_out(song: Song, favorite_ids: Set[int]) -> SongOut:
         title=song.title,
         artist=song.artist,
         album=song.album,
+        composer=song.composer,
         duration=song.duration,
         file_size=song.file_size,
         mime_type=song.mime_type,

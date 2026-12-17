@@ -1,25 +1,90 @@
 import { useEffect, useState } from "react";
-import { Search, X } from "lucide-react";
+import { Disc3, Play, Search, X } from "lucide-react";
 import { api } from "../api/client";
+import { ArtworkImage } from "../components/ArtworkImage";
 import { EmptyState } from "../components/EmptyState";
 import { SongTable } from "../components/SongTable";
+import { usePlayer } from "../context/PlayerContext";
 
-export function SearchPage({ onToggleFavorite, onAddToPlaylistClick }) {
+function AlbumCardsGrid({ albums, onOpenAlbum, onPlayAlbum, playingAlbum }) {
+  if (!albums || albums.length === 0) return null;
+  return (
+    <div className="album-grid">
+      {albums.map((alb) => (
+        <div key={alb.name} className="album-card">
+          <button
+            type="button"
+            className="album-card-main"
+            onClick={() => onOpenAlbum(alb.name)}
+          >
+            <div className="album-card-art-wrap">
+              {alb.cover_song_id ? (
+                <ArtworkImage
+                  song={{ id: alb.cover_song_id, title: alb.name, has_artwork: true }}
+                  size={120}
+                />
+              ) : (
+                <div className="artwork-box" aria-hidden="true">
+                  <Disc3 size={30} />
+                </div>
+              )}
+            </div>
+            <div className="album-card-title">{alb.name}</div>
+            <div className="album-card-sub">
+              {alb.subtitle ? `${alb.subtitle} · ` : ""}
+              {alb.song_count} {alb.song_count === 1 ? "song" : "songs"}
+            </div>
+          </button>
+          <button
+            type="button"
+            className="album-card-play"
+            aria-label={`Play album ${alb.name}`}
+            disabled={playingAlbum === alb.name}
+            onClick={() => onPlayAlbum(alb.name)}
+          >
+            <Play size={14} fill="currentColor" style={{ marginLeft: 1 }} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum }) {
+  const { playPlaylist } = usePlayer();
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [results, setResults] = useState([]);
+  const [albums, setAlbums] = useState([]);
+  const [browseAlbums, setBrowseAlbums] = useState([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [playingAlbum, setPlayingAlbum] = useState("");
   const [error, setError] = useState("");
   const limit = 25;
 
-  // Debounced search & suggestions
+  // Load top movie albums when search box is empty
+  useEffect(() => {
+    let active = true;
+    api
+      .getAlbums({ limit: 18 })
+      .then((list) => {
+        if (active) setBrowseAlbums(list || []);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Debounced search, movie albums & suggestions
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
       setResults([]);
+      setAlbums([]);
       setTotal(0);
       setSuggestions([]);
       setOffset(0);
@@ -30,13 +95,17 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick }) {
       setLoading(true);
       setError("");
       try {
-        const [searchRes, suggRes] = await Promise.all([
+        const [searchRes, suggRes, albumRes] = await Promise.all([
           api.searchSongs(trimmed, { limit, offset }),
           offset === 0 ? api.searchSuggestions(trimmed) : Promise.resolve([]),
+          offset === 0 ? api.getAlbums({ q: trimmed, limit: 12 }) : Promise.resolve(albums),
         ]);
         setResults(searchRes.items || []);
         setTotal(searchRes.total || 0);
-        if (offset === 0) setSuggestions(suggRes || []);
+        if (offset === 0) {
+          setSuggestions(suggRes || []);
+          setAlbums(albumRes || []);
+        }
       } catch (err) {
         setError(err.message || "Search failed");
       } finally {
@@ -47,12 +116,29 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick }) {
     return () => clearTimeout(timer);
   }, [query, offset]);
 
+  const handlePlayAlbum = async (albumName) => {
+    if (!albumName || playingAlbum === albumName) return;
+    setPlayingAlbum(albumName);
+    try {
+      const detail = await api.getAlbumDetail(albumName);
+      if (detail?.songs?.length > 0) {
+        playPlaylist(detail.songs, { shuffle: false });
+      }
+    } catch (err) {
+      setError(err.message || "Failed to play album");
+    } finally {
+      setPlayingAlbum("");
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h1 className="page-title">Search</h1>
-          <p className="page-subtitle">Search by song title, artist, album, or filename</p>
+          <p className="page-subtitle">
+            Search songs, movie albums, composers, artists, or filenames
+          </p>
         </div>
       </div>
 
@@ -63,7 +149,7 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick }) {
             type="search"
             className="search-input"
             aria-label="Search songs"
-            placeholder="What do you want to listen to?"
+            placeholder="Search songs, movies, or music directors..."
             value={query}
             onFocus={() => setShowSuggestions(true)}
             onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
@@ -81,6 +167,7 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick }) {
               onClick={() => {
                 setQuery("");
                 setResults([]);
+                setAlbums([]);
                 setSuggestions([]);
               }}
             >
@@ -112,53 +199,82 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick }) {
       {error && <div className="error-banner">{error}</div>}
 
       {!query.trim() ? (
-        <EmptyState
-          title="Search your local Telegram index"
-          description="Instant full-text search across titles, artists, albums, and filenames."
-        />
+        browseAlbums.length > 0 ? (
+          <section className="section-block" data-testid="browse-albums-section">
+            <h2 className="section-title">Movie Albums</h2>
+            <AlbumCardsGrid
+              albums={browseAlbums}
+              onOpenAlbum={(name) => onOpenAlbum?.(name)}
+              onPlayAlbum={handlePlayAlbum}
+              playingAlbum={playingAlbum}
+            />
+          </section>
+        ) : (
+          <EmptyState
+            title="Search your Isaimini library"
+            description="Instant search across titles, movie albums, composers, artists, and filenames."
+          />
+        )
       ) : loading ? (
         <div>
           <div className="skeleton-row" />
           <div className="skeleton-row" />
         </div>
-      ) : results.length === 0 ? (
+      ) : results.length === 0 && albums.length === 0 ? (
         <EmptyState
           title={`No matches for "${query}"`}
           description="Try fewer words or check spelling."
         />
       ) : (
         <div>
-          <div style={{ marginBottom: 10, fontSize: 13, color: "var(--text-secondary)" }}>
-            Showing {offset + 1}&ndash;{Math.min(offset + results.length, total)} of {total} results
-          </div>
-          <SongTable
-            songs={results}
-            onToggleFavorite={(s) =>
-              onToggleFavorite(s, (updated) =>
-                setResults((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
-              )
-            }
-            onAddToPlaylistClick={onAddToPlaylistClick}
-          />
-          {total > limit && (
-            <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={offset === 0}
-                onClick={() => setOffset(Math.max(0, offset - limit))}
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={offset + limit >= total}
-                onClick={() => setOffset(offset + limit)}
-              >
-                Next
-              </button>
-            </div>
+          {albums.length > 0 && (
+            <section className="section-block" data-testid="search-albums-section">
+              <h2 className="section-title">Albums</h2>
+              <AlbumCardsGrid
+                albums={albums}
+                onOpenAlbum={(name) => onOpenAlbum?.(name)}
+                onPlayAlbum={handlePlayAlbum}
+                playingAlbum={playingAlbum}
+              />
+            </section>
+          )}
+
+          {results.length > 0 && (
+            <section className="section-block" data-testid="search-songs-section">
+              <h2 className="section-title">Songs</h2>
+              <div style={{ marginBottom: 10, fontSize: 13, color: "var(--text-secondary)" }}>
+                Showing {offset + 1}&ndash;{Math.min(offset + results.length, total)} of {total} results
+              </div>
+              <SongTable
+                songs={results}
+                onToggleFavorite={(s) =>
+                  onToggleFavorite(s, (updated) =>
+                    setResults((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
+                  )
+                }
+                onAddToPlaylistClick={onAddToPlaylistClick}
+              />
+              {total > limit && (
+                <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={offset === 0}
+                    onClick={() => setOffset(Math.max(0, offset - limit))}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={offset + limit >= total}
+                    onClick={() => setOffset(offset + limit)}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </section>
           )}
         </div>
       )}

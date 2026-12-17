@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.models import Song
+from app.services.auto_playlists import sync_composer_playlists
 from app.services.metadata import resolve_metadata
 from app.services.telegram_client import (
     TelegramMessageNotFoundError,
@@ -347,6 +348,10 @@ class AudioCacheManager:
                     db_song.artist = meta.artist
                 if meta.album and meta.album != "Unknown Album":
                     db_song.album = meta.album
+                composer_updated = False
+                if meta.composer and db_song.composer != meta.composer:
+                    db_song.composer = meta.composer
+                    composer_updated = True
                 if meta.duration:
                     db_song.duration = meta.duration
                 if meta.audio_codec:
@@ -354,6 +359,8 @@ class AudioCacheManager:
                 if artwork_saved:
                     db_song.artwork_reference = f"embedded:{song_id}"
                 await session.commit()
+                if composer_updated:
+                    await sync_composer_playlists(session)
         except Exception as exc:
             logger.debug("Embedded metadata enrichment skipped for song %s: %s", song_id, exc)
 

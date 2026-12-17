@@ -2,7 +2,7 @@
 
 ## 1. System Overview
 
-WaveVault is a lightweight, single-user personal music streaming server designed to run comfortably within 1.5 GB RAM on a 4 vCPU / 8 GB RAM / 20 GB disk Linux VPS.
+Isaimini is a lightweight, single-user personal music streaming server designed to run comfortably within 1.5 GB RAM on a 4 vCPU / 8 GB RAM / 20 GB disk Linux VPS.
 
 ```
 Browser (React + Vite + Single HTML5 <audio>)

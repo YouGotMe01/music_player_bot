@@ -52,6 +52,7 @@ class ExtractedMetadata:
     title: str
     artist: str
     album: str
+    composer: Optional[str] = None
     duration: Optional[int] = None
     audio_codec: Optional[str] = None
     mime_type: Optional[str] = None
@@ -160,6 +161,81 @@ def _first_tag(tags, keys: tuple[str, ...]) -> Optional[str]:
     return None
 
 
+def _clean_composer_value(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    cleaned = re.sub(r"\s+", " ", value).strip(" -|:\t\r\n")
+    if not cleaned:
+        return None
+    if cleaned.casefold() in {
+        "unknown",
+        "unknown artist",
+        "unknown composer",
+        "various artists",
+        "various",
+        "n/a",
+        "na",
+        "none",
+    }:
+        return None
+    return cleaned
+
+
+def _extract_composer_from_raw(raw_audio) -> Optional[str]:
+    tags = getattr(raw_audio, "tags", None)
+    if not tags:
+        return None
+
+    for key in ("TCOM", "\xa9wrt", "TPE2", "aART"):
+        val = tags.get(key)
+        if val is None:
+            continue
+        raw_text = getattr(val, "text", val)
+        if isinstance(raw_text, (list, tuple)):
+            raw_text = raw_text[0] if raw_text else None
+        cleaned = _clean_composer_value(str(raw_text) if raw_text is not None else None)
+        if cleaned:
+            return cleaned
+
+    if hasattr(tags, "keys"):
+        for k in tags.keys():
+            kl = str(k).lower()
+            if kl.startswith("txxx:") and any(
+                hint in kl for hint in ("composer", "music director", "music_director", "music:")
+            ):
+                frame = tags.get(k)
+                raw_text = getattr(frame, "text", frame)
+                if isinstance(raw_text, (list, tuple)):
+                    raw_text = raw_text[0] if raw_text else None
+                cleaned = _clean_composer_value(str(raw_text) if raw_text is not None else None)
+                if cleaned:
+                    return cleaned
+    return None
+
+
+def parse_caption_metadata(caption: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Extract optional (album_or_movie, composer) fields from a Telegram message caption."""
+    if not caption:
+        return None, None
+
+    album = None
+    composer = None
+    for line in caption.splitlines():
+        line_clean = line.strip()
+        if not line_clean or ":" not in line_clean:
+            continue
+        label, val = line_clean.split(":", 1)
+        label_norm = label.strip().lower()
+        val_clean = re.sub(r"\s+", " ", val).strip()
+        if not val_clean:
+            continue
+        if label_norm in ("movie", "album", "film") and album is None:
+            album = val_clean
+        elif label_norm in ("composer", "music", "music director", "md") and composer is None:
+            composer = _clean_composer_value(val_clean)
+    return album, composer
+
+
 def _extract_artwork_from_mutagen(audio_file) -> tuple[Optional[bytes], Optional[str]]:
     """Extract embedded cover art bytes and MIME type across ID3, MP4, and FLAC."""
     if audio_file is None:
@@ -222,12 +298,22 @@ def extract_embedded_metadata(file_path: Path) -> dict:
         title = _first_tag(tags, ("title",))
         artist = _first_tag(tags, ("artist", "albumartist", "performer"))
         album = _first_tag(tags, ("album",))
+        composer = _clean_composer_value(
+            _first_tag(tags, ("composer", "author", "writer", "albumartist"))
+        )
         if title:
             result["title"] = title
         if artist:
             result["artist"] = artist
         if album:
             result["album"] = album
+        if composer:
+            result["composer"] = composer
+
+    if "composer" not in result:
+        raw_composer = _extract_composer_from_raw(raw_audio)
+        if raw_composer:
+            result["composer"] = raw_composer
 
     art_bytes, art_mime = _extract_artwork_from_mutagen(raw_audio)
     if art_bytes:
@@ -242,6 +328,7 @@ def resolve_metadata(
     filename: Optional[str],
     telegram_title: Optional[str] = None,
     telegram_performer: Optional[str] = None,
+    telegram_caption: Optional[str] = None,
     telegram_duration: Optional[int] = None,
     telegram_mime_type: Optional[str] = None,
     embedded_file_path: Optional[Path] = None,
@@ -250,10 +337,11 @@ def resolve_metadata(
 
     1. Embedded audio metadata
     2. Original filename
-    3. Telegram-provided audio metadata
+    3. Telegram-provided audio metadata / caption
     """
     embedded = extract_embedded_metadata(embedded_file_path) if embedded_file_path else {}
     fn_title, fn_artist, fn_album = parse_filename_metadata(filename)
+    cap_album, cap_composer = parse_caption_metadata(telegram_caption)
 
     tg_title = telegram_title.strip() if telegram_title and telegram_title.strip() else None
     tg_artist = (
@@ -268,7 +356,8 @@ def resolve_metadata(
         or "Untitled Track"
     )
     artist = embedded.get("artist") or fn_artist or tg_artist or "Unknown Artist"
-    album = embedded.get("album") or fn_album or "Unknown Album"
+    album = embedded.get("album") or fn_album or cap_album or "Unknown Album"
+    composer = embedded.get("composer") or cap_composer
 
     duration = embedded.get("duration")
     if duration is None and telegram_duration and telegram_duration > 0:
@@ -285,6 +374,7 @@ def resolve_metadata(
         title=title,
         artist=artist,
         album=album,
+        composer=composer,
         duration=duration,
         audio_codec=audio_codec,
         mime_type=mime_type,

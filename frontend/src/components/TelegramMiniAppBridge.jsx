@@ -65,6 +65,8 @@ export function TelegramMiniAppBridge({ route, onNavigate }) {
       const r = actionsRef.current.route;
       if (r.startsWith("playlist:")) {
         actionsRef.current.onNavigate("playlists");
+      } else if (r.startsWith("album:")) {
+        actionsRef.current.onNavigate("search");
       } else {
         actionsRef.current.onNavigate("home");
       }

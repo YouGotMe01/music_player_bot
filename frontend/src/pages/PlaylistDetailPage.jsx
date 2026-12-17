@@ -10,6 +10,7 @@ export function PlaylistDetailPage({
   playlistId,
   onToggleFavorite,
   onPlaylistChanged,
+  onPlaylistPlayed,
   onNavigate,
 }) {
   const { playPlaylist } = usePlayer();
@@ -71,6 +72,8 @@ export function PlaylistDetailPage({
   if (loading) return <div className="skeleton-row" />;
   if (error || !playlist) return <div className="error-banner">{error || "Playlist not found"}</div>;
 
+  const isAuto = Boolean(playlist.auto_key);
+
   return (
     <div>
       <div className="page-header">
@@ -87,7 +90,10 @@ export function PlaylistDetailPage({
             type="button"
             className="btn-primary"
             disabled={playlist.songs.length === 0}
-            onClick={() => playPlaylist(playlist.songs, { shuffle: false })}
+            onClick={() => {
+              playPlaylist(playlist.songs, { shuffle: false });
+              onPlaylistPlayed?.(playlist.id);
+            }}
           >
             <Play size={16} fill="currentColor" />
             Play
@@ -96,23 +102,30 @@ export function PlaylistDetailPage({
             type="button"
             className="btn-secondary"
             disabled={playlist.songs.length === 0}
-            onClick={() => playPlaylist(playlist.songs, { shuffle: true })}
+            onClick={() => {
+              playPlaylist(playlist.songs, { shuffle: true });
+              onPlaylistPlayed?.(playlist.id);
+            }}
           >
             <Shuffle size={15} />
             Shuffle
           </button>
-          <button type="button" className="btn-secondary" onClick={() => setEditing(true)}>
-            <Edit2 size={14} />
-            Rename
-          </button>
+          {!isAuto && (
+            <button type="button" className="btn-secondary" onClick={() => setEditing(true)}>
+              <Edit2 size={14} />
+              Rename
+            </button>
+          )}
           <button type="button" className="btn-secondary" onClick={handleDuplicate}>
             <Copy size={14} />
-            Duplicate
+            {isAuto ? "Save Copy" : "Duplicate"}
           </button>
-          <button type="button" className="btn-danger" onClick={handleDelete}>
-            <Trash2 size={14} />
-            Delete
-          </button>
+          {!isAuto && (
+            <button type="button" className="btn-danger" onClick={handleDelete}>
+              <Trash2 size={14} />
+              Delete
+            </button>
+          )}
         </div>
       </div>
 
@@ -132,8 +145,9 @@ export function PlaylistDetailPage({
               }))
             )
           }
-          onRemoveFromPlaylist={handleRemoveSong}
-          onMoveSong={handleMoveSong}
+          onRemoveFromPlaylist={isAuto ? null : handleRemoveSong}
+          onMoveSong={isAuto ? null : handleMoveSong}
+          onTrackPlay={() => onPlaylistPlayed?.(playlist.id)}
         />
       )}
 

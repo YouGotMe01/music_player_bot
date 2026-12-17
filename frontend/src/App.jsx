@@ -8,6 +8,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TelegramMiniAppBridge, isInsideTelegramMiniApp } from "./components/TelegramMiniAppBridge";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { PlayerProvider, usePlayer } from "./context/PlayerContext";
+import { AlbumDetailPage } from "./pages/AlbumDetailPage";
 import { FavoritesPage } from "./pages/FavoritesPage";
 import { HomePage } from "./pages/HomePage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -79,14 +80,27 @@ function AuthenticatedShell() {
     if (route === `playlist:${id}`) setRoute("playlists");
   };
 
+  const handlePlaylistPlayed = useCallback(async (playlistId) => {
+    if (!playlistId) return;
+    try {
+      const updated = await api.markPlaylistPlayed(playlistId);
+      setPlaylists((prev) => [updated, ...prev.filter((p) => p.id !== playlistId)]);
+    } catch {
+      // Ignore transient tracking error so playback continues smoothly
+    }
+  }, []);
+
   const renderPage = () => {
     if (route === "home") {
       return (
         <HomePage
+          playlists={playlists}
           refreshKey={refreshKey}
           onNavigate={setRoute}
           onToggleFavorite={handleToggleFavorite}
           onAddToPlaylistClick={setAddSongTarget}
+          onPlaylistPlayed={handlePlaylistPlayed}
+          onRefreshPlaylists={loadPlaylists}
         />
       );
     }
@@ -95,6 +109,18 @@ function AuthenticatedShell() {
         <SearchPage
           onToggleFavorite={handleToggleFavorite}
           onAddToPlaylistClick={setAddSongTarget}
+          onOpenAlbum={(name) => setRoute(`album:${encodeURIComponent(name)}`)}
+        />
+      );
+    }
+    if (route.startsWith("album:")) {
+      const encoded = route.slice("album:".length);
+      return (
+        <AlbumDetailPage
+          albumName={decodeURIComponent(encoded)}
+          onToggleFavorite={handleToggleFavorite}
+          onAddToPlaylistClick={setAddSongTarget}
+          onNavigate={setRoute}
         />
       );
     }
@@ -134,6 +160,7 @@ function AuthenticatedShell() {
           playlistId={pid}
           onToggleFavorite={handleToggleFavorite}
           onPlaylistChanged={loadPlaylists}
+          onPlaylistPlayed={handlePlaylistPlayed}
           onNavigate={setRoute}
         />
       );
@@ -141,7 +168,10 @@ function AuthenticatedShell() {
     if (route === "settings") {
       return (
         <SettingsPage
-          onLibrarySynced={() => setRefreshKey((k) => k + 1)}
+          onLibrarySynced={() => {
+            setRefreshKey((k) => k + 1);
+            loadPlaylists();
+          }}
           onLogout={logout}
           username={user.username}
         />
@@ -203,7 +233,7 @@ function AppRouter() {
   if (loading) {
     return (
       <div className="login-page">
-        <div style={{ color: "var(--text-secondary)" }}>Loading WaveVault...</div>
+        <div style={{ color: "var(--text-secondary)" }}>Loading Isaimini...</div>
       </div>
     );
   }
@@ -222,11 +252,11 @@ export default function App() {
 
     tgApp.ready();
     tgApp.expand();
-    tgApp.setHeaderColor?.("#121212");
-    tgApp.setBackgroundColor?.("#121212");
+    tgApp.setHeaderColor?.("#0f1a20");
+    tgApp.setBackgroundColor?.("#0b1116");
 
     if (isInsideTelegramMiniApp(tgApp)) {
-      tgApp.setBottomBarColor?.("#181818");
+      tgApp.setBottomBarColor?.("#0d131a");
       tgApp.disableVerticalSwipes?.();
 
       const syncViewport = () => {

@@ -17,6 +17,7 @@ from app.config import Settings, get_settings
 from app.database import create_engine_and_sessionmaker, init_db
 from app.routers import auth, favorites, history, library, playlists, songs, system
 from app.security import LoginRateLimiter, SessionTokenManager
+from app.services.auto_playlists import enrich_cached_songs_and_sync_composers
 from app.services.cache import AudioCacheManager
 from app.services.indexer import ChannelIndexer
 from app.services.telegram_client import PyroforkTelegramClient, TelegramProvider
@@ -59,6 +60,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI):
         await init_db(engine)
+        await enrich_cached_songs_and_sync_composers(
+            session_factory,
+            app_settings.cache_dir_path.resolve(),
+            app_settings.artwork_dir_path.resolve(),
+        )
         await tg_client.start()
 
         bg_sync_task: Optional[asyncio.Task] = None
@@ -104,7 +110,7 @@ def create_app(
                 keepalive_target,
             )
 
-        logger.info("Telegram Music Hosting API ready (v%s)", app_settings.app_version)
+        logger.info("Isaimini Music Hosting API ready (v%s)", app_settings.app_version)
         try:
             yield
         finally:
@@ -117,7 +123,7 @@ def create_app(
             await engine.dispose()
 
     app = FastAPI(
-        title="Telegram Music Hosting API",
+        title="Isaimini Music Hosting API",
         version=app_settings.app_version,
         description="Self-hosted personal music streaming API backed by private Telegram channels.",
         lifespan=lifespan,

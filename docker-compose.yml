@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: wavevault-app
+    container_name: isaimini-app
     restart: unless-stopped
     env_file:
       - .env
@@ -34,7 +34,7 @@ services:
 
   caddy:
     image: caddy:2.8-alpine
-    container_name: wavevault-caddy
+    container_name: isaimini-caddy
     restart: unless-stopped
     depends_on:
       app:

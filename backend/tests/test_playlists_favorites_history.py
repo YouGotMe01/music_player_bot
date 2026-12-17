@@ -63,6 +63,15 @@ async def test_playlists_favorites_history_search_and_restart_persistence(test_s
             await c.post("/api/auth/login", json={"username": "testuser", "password": "secret123"})
             await _seed_songs(c)
 
+            assert meta_res := (await c.get("/api/albums?q=Discovery")).json()
+            assert len(meta_res) == 1
+            assert meta_res[0]["name"] == "Discovery"
+            assert meta_res[0]["song_count"] == 1
+
+            album_detail = (await c.get("/api/albums/detail?name=Discovery")).json()
+            assert album_detail["name"] == "Discovery"
+            assert album_detail["songs"][0]["title"] == "One More Time"
+
             # Search partial + multi-word + suggestions
             s_res = await c.get("/api/search?q=daft%20time")
             assert s_res.status_code == 200
@@ -110,6 +119,14 @@ async def test_playlists_favorites_history_search_and_restart_persistence(test_s
             # Remove song 1 from original playlist
             after_rem = (await c.delete(f"/api/playlists/{pid}/songs/1")).json()
             assert [s["id"] for s in after_rem["songs"]] == [3, 2]
+
+            # Marking a playlist played updates last_played_at and orders recently played first
+            assert (await c.get("/api/playlists")).json()[0]["id"] == dup["id"]
+            played_orig = await c.post(f"/api/playlists/{pid}/played")
+            assert played_orig.status_code == 200
+            assert played_orig.json()["last_played_at"] is not None
+            relisted = (await c.get("/api/playlists")).json()
+            assert relisted[0]["id"] == pid
 
             # Favorites
             await c.post("/api/favorites/3")

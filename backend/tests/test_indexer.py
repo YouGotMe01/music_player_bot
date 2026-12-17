@@ -107,6 +107,13 @@ async def test_index_filters_non_audio_detects_duplicates_and_incremental_sync(
         assert song1 is not None
         assert song1.is_available is False
 
+        from app.models import Playlist
+
+        auto_pls = (
+            await session.execute(select(Playlist).where(Playlist.auto_key.like("composer:%")))
+        ).scalars().all()
+        assert any(pl.name == "Unknown Composer" for pl in auto_pls)
+
 
 async def test_index_handles_telegram_disconnection_without_crashing(
     test_settings: Settings, db_session_factory
@@ -162,7 +169,7 @@ def test_build_open_reply_variants():
 
     tg_https = PyroforkTelegramClient(Settings(web_app_url="https://music.example.com"))
     text_https, markup_https = tg_https.build_open_reply()
-    assert "WaveVault" in text_https
+    assert "Isaimini" in text_https
     assert markup_https is not None
     assert markup_https.inline_keyboard[0][0].web_app.url == "https://music.example.com"
     assert markup_https.inline_keyboard[1][0].url == "https://music.example.com"
