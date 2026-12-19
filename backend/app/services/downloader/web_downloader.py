@@ -14,6 +14,7 @@ import sys
 from typing import Callable, List, Optional
 
 from app.config import Settings
+from app.services.downloader.cookies import append_cookie_hint, prepare_cookies_copy
 from app.services.downloader.spotify_downloader import (
     build_subprocess_env,
     collect_audio_files,
@@ -207,7 +208,14 @@ print(json.dumps({
             track_count=int(data.get("track_count") or 0),
         )
 
-    def build_command(self, url: str, staging_dir: Path, audio_format: str) -> List[str]:
+    def build_command(
+        self,
+        url: str,
+        staging_dir: Path,
+        audio_format: str,
+        *,
+        cookies_path: Optional[Path] = None,
+    ) -> List[str]:
         """Construct yt-dlp CLI arguments preserving metadata and cover artwork."""
         if audio_format == "flac":
             fmt_args = ["--audio-format", "flac"]
@@ -216,7 +224,7 @@ print(json.dumps({
         else:
             fmt_args = ["--audio-format", "mp3", "--audio-quality", "0"]
 
-        return [
+        cmd = [
             *self._ytdlp_prefix(),
             url.strip(),
             "--extract-audio",
@@ -231,6 +239,9 @@ print(json.dumps({
             "-o",
             str(staging_dir / "%(artist,uploader)s - %(title)s.%(ext)s"),
         ]
+        if cookies_path is not None:
+            cmd.extend(["--cookies", str(cookies_path)])
+        return cmd
 
     async def download(
         self,
@@ -288,48 +299,55 @@ print(json.dumps({
         on_process: Optional[Callable[[Optional[asyncio.subprocess.Process]], None]],
         cancel_event: Optional[asyncio.Event],
     ) -> List[Path]:
-        cmd = self.build_command(target, staging_dir, audio_format)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(staging_dir),
-            env=build_subprocess_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
-        if on_process:
-            on_process(proc)
+        cookies_path = prepare_cookies_copy(self.settings, staging_dir)
+        cmd = self.build_command(target, staging_dir, audio_format, cookies_path=cookies_path)
+        logger.info("Executing yt-dlp in %s (cookies=%s)", staging_dir, bool(cookies_path))
 
         error_lines: List[str] = []
         recent_lines: List[str] = []
         try:
-            assert proc.stdout is not None
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    await self._terminate_process(proc)
-                    raise asyncio.CancelledError("Download cancelled by user")
-                try:
-                    raw = await asyncio.wait_for(proc.stdout.readline(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    if proc.returncode is not None:
-                        break
-                    continue
-                if not raw:
-                    break
-                line = raw.decode("utf-8", errors="replace").strip()
-                if line:
-                    recent_lines.append(line)
-                    if len(recent_lines) > 25:
-                        recent_lines.pop(0)
-                    if "ERROR:" in line:
-                        error_lines.append(line)
-                        if len(error_lines) > 5:
-                            error_lines.pop(0)
-                    if on_line:
-                        on_line(line)
-            returncode = await proc.wait()
-        finally:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(staging_dir),
+                env=build_subprocess_env(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
             if on_process:
-                on_process(None)
+                on_process(proc)
+
+            try:
+                assert proc.stdout is not None
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        await self._terminate_process(proc)
+                        raise asyncio.CancelledError("Download cancelled by user")
+                    try:
+                        raw = await asyncio.wait_for(proc.stdout.readline(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        if proc.returncode is not None:
+                            break
+                        continue
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if line:
+                        recent_lines.append(line)
+                        if len(recent_lines) > 25:
+                            recent_lines.pop(0)
+                        if "ERROR:" in line:
+                            error_lines.append(line)
+                            if len(error_lines) > 5:
+                                error_lines.pop(0)
+                        if on_line:
+                            on_line(line)
+                returncode = await proc.wait()
+            finally:
+                if on_process:
+                    on_process(None)
+        finally:
+            if cookies_path is not None:
+                cookies_path.unlink(missing_ok=True)
 
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError("Download cancelled by user")
@@ -337,7 +355,12 @@ print(json.dumps({
         files = collect_audio_files(staging_dir)
         if not files:
             reason = "\n".join(error_lines or recent_lines[-5:]) or f"exit code {returncode}"
-            raise WebDownloadError(f"Web download failed: {reason}")
+            raise WebDownloadError(
+                append_cookie_hint(
+                    f"Web download failed: {reason}",
+                    used_cookies=(cookies_path is not None),
+                )
+            )
         return files
 
     @staticmethod

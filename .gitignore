@@ -4,6 +4,8 @@
 !.env.example
 *.session
 *.session-journal
+cookies.txt
+*.cookies.txt
 
 # Persistent runtime data
 data/

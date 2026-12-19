@@ -424,6 +424,8 @@ class PyroforkTelegramClient:
                     BotCommand("cancel", "Cancel a running task by ID"),
                     BotCommand("cancelall", "Cancel all active and queued tasks"),
                     BotCommand("queue", "Show queued and recent download jobs"),
+                    BotCommand("cookies", "Upload or check yt-dlp cookies.txt (DM only)"),
+                    BotCommand("clearcookies", "Delete uploaded cookies.txt (DM only)"),
                     BotCommand("open", "Open Isaimini Music Player"),
                     BotCommand("help", "Show downloader bot commands"),
                 ]

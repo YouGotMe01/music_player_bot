@@ -10,7 +10,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from app.config import Settings
-from app.services.downloader.download_manager import DownloadManager, DownloadTask
+from app.services.downloader.cookies import (
+    MAX_COOKIES_FILE_BYTES,
+    clear_uploaded_cookies,
+    get_cookies_status,
+    save_cookies_file,
+)
+from app.services.downloader.download_manager import DownloadManager
 from app.services.downloader.masstamilan import (
     MassAlbum,
     MassSearchResult,
@@ -119,29 +125,12 @@ def _is_authorized(settings: Settings, user_id: Optional[int]) -> bool:
     return bool(allowed and user_id in allowed)
 
 
-def _format_queued_reply(task: DownloadTask) -> tuple[str, object]:
-    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-
-    src_label = {
-        "spotify": "Spotify",
-        "masstamilan": "Masstamilan",
-        "web": "YouTube Music",
-    }.get(task.source, task.source.title())
-    text = (
-        f"📥 **Task Queued** [{src_label}]\n"
-        f"**Title:** `{task.title}`\n"
-        f"**Quality:** `{task.quality}` | **Force:** `{'Yes' if task.force else 'No'}`\n"
-        f"**GID:** `{task.gid}`"
-    )
-    markup = InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("📊 Live Status", callback_data="dl:status"),
-                InlineKeyboardButton("❌ Cancel", callback_data=f"dl:cancel:{task.gid}"),
-            ]
-        ]
-    )
-    return text, markup
+def _is_private_chat(msg) -> bool:
+    chat = getattr(msg, "chat", None)
+    chat_type = getattr(chat, "type", None)
+    if chat_type is None:
+        return False
+    return str(chat_type).lower().endswith("private")
 
 
 def _build_album_quality_reply(
@@ -240,6 +229,26 @@ def register_downloader_handlers(
                 return None
             return uid
 
+        async def _show_live_status(target_msg, *, edit: bool = False) -> None:
+            from pyrogram.errors import MessageNotModified
+
+            text = manager.format_status_board()
+            markup = manager.build_status_markup()
+            if edit:
+                try:
+                    sent = await target_msg.edit_text(
+                        text, reply_markup=markup, disable_web_page_preview=True
+                    )
+                    status_msg = sent if sent is not None else target_msg
+                except MessageNotModified:
+                    status_msg = target_msg
+            else:
+                status_msg = await target_msg.reply_text(
+                    text, reply_markup=markup, disable_web_page_preview=True
+                )
+            if manager.list_active_tasks():
+                manager.register_status_message(status_msg.chat.id, status_msg.id, text)
+
         @client.on_message(filters.command(["help"]))
         async def _on_help(_c, msg):
             if await _guard(msg) is None:
@@ -256,12 +265,108 @@ def register_downloader_handlers(
                 "• `/cancel [gid]` — Cancel an active task (or reply to status)\n"
                 "• `/cancelall` — Cancel all queued/running tasks\n"
                 "• `/queue` — View recent and active download jobs\n"
+                "• `/cookies` — Upload or check `cookies.txt` for yt-dlp/spotDL (DM only)\n"
+                "• `/clearcookies` — Remove uploaded `cookies.txt` (DM only)\n"
                 "• `/open` — Open Isaimini Web Player\n\n"
                 "**Optional Flags:**\n"
                 "• `-q flac` | `-q 320` | `-q 128` | `-q zip` (quality/mode)\n"
                 "• `-f` / `--force` (skip duplicate check and re-upload)",
                 disable_web_page_preview=True,
             )
+
+        @client.on_message(filters.command(["cookies"]))
+        async def _on_cookies(c, msg):
+            if await _guard(msg) is None:
+                return
+            if not _is_private_chat(msg):
+                await msg.reply_text(
+                    "🔒 Please use `/cookies` in a **private chat** with the bot so your cookies are not exposed."
+                )
+                return
+
+            doc_msg = msg if getattr(msg, "document", None) else getattr(msg, "reply_to_message", None)
+            doc = getattr(doc_msg, "document", None) if doc_msg is not None else None
+            if doc is not None:
+                file_size = getattr(doc, "file_size", 0) or 0
+                if file_size > MAX_COOKIES_FILE_BYTES:
+                    await msg.reply_text("❌ `cookies.txt` is too large (max 2 MB).")
+                    return
+                try:
+                    downloaded = await c.download_media(doc_msg, in_memory=True)
+                    if downloaded is None:
+                        raise ValueError("Failed to download document from Telegram.")
+                    raw_bytes = downloaded.getvalue() if hasattr(downloaded, "getvalue") else bytes(downloaded)
+                    _dest, total_cnt, yt_cnt = save_cookies_file(settings, raw_bytes)
+                except ValueError as exc:
+                    await msg.reply_text(f"❌ Invalid `cookies.txt`: `{exc}`")
+                    return
+                except Exception as exc:
+                    logger.exception("Failed saving cookies.txt: %s", exc)
+                    await msg.reply_text(f"❌ Failed to save `cookies.txt`: `{exc}`")
+                    return
+
+                explicit = settings.ytdlp_cookies_file.strip()
+                override_note = (
+                    f"\n⚠️ Note: `YTDLP_COOKIES_FILE` is set in `.env` and takes priority while that file exists."
+                    if explicit and settings.resolved_cookies_file != (settings.cookies_dir_path / "cookies.txt")
+                    else ""
+                )
+                await msg.reply_text(
+                    f"✅ **Saved `cookies.txt`**\n"
+                    f"├ Total cookies: **{total_cnt}**\n"
+                    f"└ YouTube/Google cookies: **{yt_cnt}**"
+                    f"{override_note}",
+                    disable_web_page_preview=True,
+                )
+                return
+
+            info = get_cookies_status(settings)
+            if info is None:
+                await msg.reply_text(
+                    "🍪 **No `cookies.txt` configured.**\n\n"
+                    "To authenticate `yt-dlp` & `spotDL` on YouTube:\n"
+                    "1. Export YouTube cookies in **Netscape `cookies.txt`** format "
+                    "(e.g. using *Get cookies.txt LOCALLY* browser extension).\n"
+                    "2. Send the file here with caption `/cookies` (or reply to it with `/cookies`).\n\n"
+                    "Alternatively, mount it and set `YTDLP_COOKIES_FILE` in `.env` "
+                    "or place `cookies.txt` in the project root.",
+                    disable_web_page_preview=True,
+                )
+                return
+
+            await msg.reply_text(
+                f"🍪 **Active `cookies.txt`**\n"
+                f"├ Source: `{info.source_label}`\n"
+                f"├ Size: `{info.size_bytes}` bytes\n"
+                f"├ Cookies: **{info.total_cookies}** (**{info.youtube_cookies}** YouTube/Google)\n"
+                f"└ Updated: `{info.updated_at}`\n\n"
+                "Send a new file with caption `/cookies` to replace, or `/clearcookies` to remove uploaded cookies.",
+                disable_web_page_preview=True,
+            )
+
+        @client.on_message(filters.command(["clearcookies", "delcookies"]))
+        async def _on_clear_cookies(_c, msg):
+            if await _guard(msg) is None:
+                return
+            if not _is_private_chat(msg):
+                await msg.reply_text("🔒 Please use `/clearcookies` in a **private chat** with the bot.")
+                return
+            removed = clear_uploaded_cookies(settings)
+            remaining = get_cookies_status(settings)
+            if removed:
+                extra = (
+                    f"\n⚠️ `{remaining.source_label}` is still active."
+                    if remaining is not None
+                    else ""
+                )
+                await msg.reply_text(f"🗑️ Removed uploaded `cookies.txt`.{extra}")
+            else:
+                extra = (
+                    f" (`{remaining.source_label}` is configured externally and was not removed.)"
+                    if remaining is not None
+                    else ""
+                )
+                await msg.reply_text(f"No uploaded `cookies.txt` found.{extra}")
 
         async def _show_web_search(status_msg, uid: int, query: str, quality: str, force: bool, header_prefix: str = "") -> None:
             try:
@@ -378,7 +483,7 @@ def register_downloader_handlers(
                     return
 
                 if quality != "auto":
-                    task = await manager.enqueue(
+                    await manager.enqueue(
                         user_id=uid,
                         chat_id=msg.chat.id,
                         source="masstamilan",
@@ -388,8 +493,7 @@ def register_downloader_handlers(
                         force=force,
                         preloaded_album=album,
                     )
-                    text, markup = _format_queued_reply(task)
-                    await status_msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                    await _show_live_status(status_msg, edit=True)
                     return
 
                 token = store.put(
@@ -413,7 +517,7 @@ def register_downloader_handlers(
                 return
 
             if is_spotify_url(query):
-                task = await manager.enqueue(
+                await manager.enqueue(
                     user_id=uid,
                     chat_id=msg.chat.id,
                     source="spotify",
@@ -421,12 +525,11 @@ def register_downloader_handlers(
                     quality=quality,
                     force=force,
                 )
-                text, markup = _format_queued_reply(task)
-                await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+                await _show_live_status(msg, edit=False)
                 return
 
             if is_youtube_url(query):
-                task = await manager.enqueue(
+                await manager.enqueue(
                     user_id=uid,
                     chat_id=msg.chat.id,
                     source="web",
@@ -434,8 +537,7 @@ def register_downloader_handlers(
                     quality=quality,
                     force=force,
                 )
-                text, markup = _format_queued_reply(task)
-                await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+                await _show_live_status(msg, edit=False)
                 return
 
             if is_masstamilan_url(query):
@@ -476,7 +578,7 @@ def register_downloader_handlers(
                 await msg.reply_text("Usage: `/ytm <youtube_music_url_or_search_query> [-q flac|320|128] [-f]`")
                 return
             if is_youtube_url(query):
-                task = await manager.enqueue(
+                await manager.enqueue(
                     user_id=uid,
                     chat_id=msg.chat.id,
                     source="web",
@@ -484,8 +586,7 @@ def register_downloader_handlers(
                     quality=quality,
                     force=force,
                 )
-                text, markup = _format_queued_reply(task)
-                await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+                await _show_live_status(msg, edit=False)
                 return
             status_msg = await msg.reply_text(f"🔎 Searching YouTube Music for `{query}`...")
             await _show_web_search(status_msg, uid, query, quality, force)
@@ -500,7 +601,7 @@ def register_downloader_handlers(
                 await msg.reply_text("Usage: `/spotify <spotify_url_or_song_query> [-q flac|320] [-f]`")
                 return
 
-            task = await manager.enqueue(
+            await manager.enqueue(
                 user_id=uid,
                 chat_id=msg.chat.id,
                 source="spotify",
@@ -508,8 +609,7 @@ def register_downloader_handlers(
                 quality=quality,
                 force=force,
             )
-            text, markup = _format_queued_reply(task)
-            await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+            await _show_live_status(msg, edit=False)
 
         @client.on_message(filters.command(["mass", "mt", "search"]))
         async def _on_mass(_c, msg):
@@ -526,11 +626,7 @@ def register_downloader_handlers(
         async def _on_status(_c, msg):
             if await _guard(msg) is None:
                 return
-            text = manager.format_status_board()
-            markup = manager.build_status_markup()
-            sent = await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
-            if manager.list_active_tasks():
-                manager.register_status_message(sent.chat.id, sent.id, text)
+            await _show_live_status(msg, edit=False)
 
         @client.on_message(filters.command(["cancel"]))
         async def _on_cancel(_c, msg):
@@ -596,23 +692,15 @@ def register_downloader_handlers(
                 return
 
             if data == "dl:refresh":
-                text = manager.format_status_board()
-                markup = manager.build_status_markup()
                 try:
-                    await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
-                    if manager.list_active_tasks():
-                        manager.register_status_message(msg.chat.id, msg.id, text)
+                    await _show_live_status(msg, edit=True)
                 except Exception:
                     pass
                 await cq.answer("Refreshed")
                 return
 
             if data == "dl:status":
-                text = manager.format_status_board()
-                markup = manager.build_status_markup()
-                sent = await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
-                if manager.list_active_tasks():
-                    manager.register_status_message(sent.chat.id, sent.id, text)
+                await _show_live_status(msg, edit=False)
                 await cq.answer()
                 return
 
@@ -645,7 +733,7 @@ def register_downloader_handlers(
                 if entry is None:
                     await cq.answer("Selection expired. Run command again.", show_alert=True)
                     return
-                task = await manager.enqueue(
+                await manager.enqueue(
                     user_id=uid,
                     chat_id=msg.chat.id,
                     source="spotify",
@@ -653,8 +741,7 @@ def register_downloader_handlers(
                     quality=entry.quality,
                     force=entry.force,
                 )
-                text, markup = _format_queued_reply(task)
-                await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                await _show_live_status(msg, edit=True)
                 await cq.answer("Queued via Spotify")
                 return
 
@@ -737,7 +824,7 @@ def register_downloader_handlers(
                     await cq.answer("Menu expired. Please search again.", show_alert=True)
                     return
                 target_url, title = entry.payload
-                task = await manager.enqueue(
+                await manager.enqueue(
                     user_id=uid,
                     chat_id=msg.chat.id,
                     source="web",
@@ -746,9 +833,8 @@ def register_downloader_handlers(
                     quality=q_choice,
                     force=entry.force,
                 )
-                text, markup = _format_queued_reply(task)
-                await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
-                await cq.answer("Task queued!")
+                await _show_live_status(msg, edit=True)
+                await cq.answer("Task added!")
                 return
 
             if data.startswith("mass:pick:"):
@@ -789,7 +875,7 @@ def register_downloader_handlers(
                     await cq.answer("Album menu expired. Please fetch again.", show_alert=True)
                     return
                 album = entry.payload
-                task = await manager.enqueue(
+                await manager.enqueue(
                     user_id=uid,
                     chat_id=msg.chat.id,
                     source="masstamilan",
@@ -799,9 +885,8 @@ def register_downloader_handlers(
                     force=entry.force,
                     preloaded_album=album,
                 )
-                text, markup = _format_queued_reply(task)
-                await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
-                await cq.answer("Task queued!")
+                await _show_live_status(msg, edit=True)
+                await cq.answer("Task added!")
                 return
 
             await cq.answer()

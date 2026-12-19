@@ -13,6 +13,7 @@ import sys
 from typing import Callable, Dict, List, Optional
 
 from app.config import Settings
+from app.services.downloader.cookies import append_cookie_hint, prepare_cookies_copy
 from app.services.metadata import SUPPORTED_AUDIO_EXTENSIONS
 
 logger = logging.getLogger(__name__)
@@ -85,7 +86,13 @@ class SpotDLRunner:
             return [which_spotdl]
         return [sys.executable, "-m", "spotdl"]
 
-    def build_command(self, query_or_url: str, audio_format: str) -> List[str]:
+    def build_command(
+        self,
+        query_or_url: str,
+        audio_format: str,
+        *,
+        cookies_path: Optional[Path] = None,
+    ) -> List[str]:
         """Construct the spotDL CLI invocation without mutating Spotify metadata."""
         fmt = "flac" if audio_format == "flac" else "mp3"
         cmd = [
@@ -103,6 +110,8 @@ class SpotDLRunner:
             "--simple-tui",
             "--print-errors",
         ]
+        if cookies_path is not None:
+            cmd.extend(["--cookie-file", str(cookies_path)])
         if fmt == "mp3":
             bitrate = "128k" if audio_format == "128" else "320k"
             cmd.extend(["--bitrate", bitrate])
@@ -173,69 +182,90 @@ class SpotDLRunner:
         on_process: Optional[Callable[[Optional[asyncio.subprocess.Process]], None]],
         cancel_event: Optional[asyncio.Event],
     ) -> List[Path]:
-        cmd = self.build_command(query_or_url, audio_format)
-        logger.info("Executing spotDL in %s: %s", staging_dir, " ".join(cmd[:6]))
-
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(staging_dir),
-            env=build_subprocess_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
+        cookies_path = prepare_cookies_copy(self.settings, staging_dir)
+        cmd = self.build_command(query_or_url, audio_format, cookies_path=cookies_path)
+        logger.info(
+            "Executing spotDL in %s (cookies=%s): %s",
+            staging_dir,
+            bool(cookies_path),
+            " ".join(cmd[:6]),
         )
-        if on_process:
-            on_process(proc)
 
         recent_lines: List[str] = []
         error_lines: List[str] = []
         try:
-            assert proc.stdout is not None
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    await self._terminate_process(proc)
-                    raise asyncio.CancelledError("Download cancelled by user")
-
-                try:
-                    raw_line = await asyncio.wait_for(proc.stdout.readline(), timeout=0.5)
-                except asyncio.TimeoutError:
-                    if proc.returncode is not None:
-                        break
-                    continue
-
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if line:
-                    recent_lines.append(line)
-                    if len(recent_lines) > 30:
-                        recent_lines.pop(0)
-                    if any(
-                        marker in line
-                        for marker in ("Error:", "ERROR", "AudioProviderError", "FFmpegError", "SpotifyError")
-                    ):
-                        error_lines.append(line)
-                        if len(error_lines) > 5:
-                            error_lines.pop(0)
-                    if on_line:
-                        on_line(line)
-
-            returncode = await proc.wait()
-        finally:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(staging_dir),
+                env=build_subprocess_env(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
             if on_process:
-                on_process(None)
+                on_process(proc)
+
+            try:
+                assert proc.stdout is not None
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        await self._terminate_process(proc)
+                        raise asyncio.CancelledError("Download cancelled by user")
+
+                    try:
+                        raw_line = await asyncio.wait_for(proc.stdout.readline(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        if proc.returncode is not None:
+                            break
+                        continue
+
+                    if not raw_line:
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if line:
+                        recent_lines.append(line)
+                        if len(recent_lines) > 30:
+                            recent_lines.pop(0)
+                        if any(
+                            marker in line
+                            for marker in (
+                                "Error:",
+                                "ERROR",
+                                "AudioProviderError",
+                                "FFmpegError",
+                                "SpotifyError",
+                                "Sign in to confirm",
+                            )
+                        ):
+                            error_lines.append(line)
+                            if len(error_lines) > 5:
+                                error_lines.pop(0)
+                        if on_line:
+                            on_line(line)
+
+                returncode = await proc.wait()
+            finally:
+                if on_process:
+                    on_process(None)
+        finally:
+            if cookies_path is not None:
+                cookies_path.unlink(missing_ok=True)
 
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError("Download cancelled by user")
 
         files = collect_audio_files(staging_dir)
+        used_cookies = cookies_path is not None
         if returncode != 0 and not files:
-            tail = "\n".join(error_lines or recent_lines[-5:]) if (error_lines or recent_lines) else f"exit code {returncode}"
-            raise SpotDLError(f"spotDL failed ({returncode}): {tail}")
+            tail = (
+                "\n".join(error_lines or recent_lines[-5:])
+                if (error_lines or recent_lines)
+                else f"exit code {returncode}"
+            )
+            raise SpotDLError(append_cookie_hint(f"spotDL failed ({returncode}): {tail}", used_cookies=used_cookies))
         if not files:
             reason = "\n".join(error_lines or recent_lines[-5:])
-            raise SpotDLError(
-                f"spotDL completed without producing any audio files.{f' Details: {reason}' if reason else ''}"
-            )
+            msg = f"spotDL completed without producing any audio files.{f' Details: {reason}' if reason else ''}"
+            raise SpotDLError(append_cookie_hint(msg, used_cookies=used_cookies))
         return files
 
     @staticmethod

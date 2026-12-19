@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     spotify_client_secret: str = Field(default="")
     masstamilan_base_url: str = Field(default="https://www.masstamilan.dev")
     status_update_interval_seconds: int = Field(default=4, ge=2, le=30)
+    ytdlp_cookies_file: str = Field(
+        default="",
+        description="Optional path to Netscape cookies.txt for yt-dlp and spotDL",
+    )
 
     @property
     def parsed_channel_ids(self) -> List[Union[int, str]]:
@@ -169,6 +173,30 @@ class Settings(BaseSettings):
     @property
     def downloads_dir_path(self) -> Path:
         return self.cache_dir_path / "downloads"
+
+    @property
+    def cookies_dir_path(self) -> Path:
+        return self.cache_dir_path / "cookies"
+
+    @property
+    def resolved_cookies_file(self) -> Optional[Path]:
+        """Resolve Netscape cookies.txt: explicit env var -> uploaded cache -> root cookies.txt."""
+        candidates: List[Path] = []
+        explicit = self.ytdlp_cookies_file.strip()
+        if explicit:
+            candidates.append(Path(explicit).expanduser())
+        candidates.append(self.cookies_dir_path / "cookies.txt")
+        candidates.append(Path("cookies.txt"))
+        repo_root_cookies = Path(__file__).resolve().parents[2] / "cookies.txt"
+        candidates.append(repo_root_cookies)
+
+        for path in candidates:
+            try:
+                if path.is_file() and path.stat().st_size > 0:
+                    return path
+            except OSError:
+                continue
+        return None
 
     @property
     def parsed_upload_channel_id(self) -> Optional[Union[int, str]]:

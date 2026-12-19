@@ -47,7 +47,7 @@ COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 # Non-root user owning persistent /app/data mount point
 RUN groupadd --gid 10001 appgroup \
     && useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser \
-    && mkdir -p /app/data/cache /app/data/cache/artwork /app/data/cache/session /app/data/cache/downloads \
+    && mkdir -p /app/data/cache /app/data/cache/artwork /app/data/cache/session /app/data/cache/downloads /app/data/cache/cookies \
     && chown -R appuser:appgroup /app
 
 USER appuser

@@ -315,6 +315,9 @@ class DownloadManager:
             await session.commit()
 
     def register_status_message(self, chat_id: int, message_id: int, initial_text: str) -> None:
+        # Track only the latest auto-updating status board per chat to avoid redundant edits/FloodWait
+        for existing_key in [k for k in self._status_messages if k[0] == chat_id and k[1] != message_id]:
+            self._status_messages.pop(existing_key, None)
         self._status_messages[(chat_id, message_id)] = initial_text
         if self._status_loop_task is None or self._status_loop_task.done():
             self._status_loop_task = asyncio.create_task(self._status_refresh_loop())
