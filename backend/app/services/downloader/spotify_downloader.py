@@ -197,6 +197,13 @@ _SAVED_ERRORS_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$")
 _YTDLP_ERR_URL_RE = re.compile(r"YT-DLP download error\s*-\s*(https?://\S+)", re.IGNORECASE)
 _DEFAULT_AUDIO_PROVIDERS = ["youtube-music", "youtube", "soundcloud"]
 _FALLBACK_AUDIO_PROVIDERS = ["soundcloud", "youtube"]
+_RATE_LIMIT_MARKERS = ("rate-limited", "rate limit", "try again later")
+_SPOTDL_YTDLP_SLEEP_ARGS = "--sleep-requests 1 --sleep-interval 2 --max-sleep-interval 5"
+
+
+def _is_youtube_rate_limited(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _RATE_LIMIT_MARKERS)
 
 
 def _read_saved_errors(errors_path: Path, limit: Optional[int] = None) -> List[str]:
@@ -294,6 +301,9 @@ class SpotDLRunner:
             fmt,
             "--audio",
             *providers,
+            "--threads",
+            "1",
+            f"--yt-dlp-args={_SPOTDL_YTDLP_SLEEP_ARGS}",
             "--output",
             "{artists} - {title}.{output-ext}",
             "--simple-tui",
@@ -410,17 +420,22 @@ class SpotDLRunner:
                 err_text = str(first_exc)
                 if "AudioProviderError" in err_text or "YT-DLP download error" in err_text:
                     fallback_fmt = "320" if (quality == "auto" and target_fmt == "flac") else target_fmt
+                    rate_limited = _is_youtube_rate_limited(err_text)
+                    fallback_providers = ["soundcloud"] if rate_limited else list(_FALLBACK_AUDIO_PROVIDERS)
                     logger.warning(
-                        "spotDL hit AudioProviderError on primary provider; retrying with SoundCloud/YouTube fallback."
+                        "spotDL hit AudioProviderError on primary provider; retrying with %s fallback.",
+                        "/".join(fallback_providers),
                     )
                     if on_line:
-                        on_line("Primary audio source failed, retrying via SoundCloud/YouTube...")
+                        on_line(
+                            f"Primary audio source failed, retrying via {'/'.join(fallback_providers)}..."
+                        )
                     try:
                         return await self._run_once(
                             clean_target,
                             staging_dir,
                             fallback_fmt,
-                            audio_providers=list(_FALLBACK_AUDIO_PROVIDERS),
+                            audio_providers=fallback_providers,
                             on_line=on_line,
                             on_process=on_process,
                             cancel_event=cancel_event,
@@ -465,23 +480,26 @@ class SpotDLRunner:
             return files
 
         fallback_fmt = "320" if (quality == "auto" and target_fmt == "flac") else target_fmt
+        rate_limited = _is_youtube_rate_limited("\n".join(primary_errors))
+        retry_providers = ["soundcloud"] if rate_limited else list(_FALLBACK_AUDIO_PROVIDERS)
         logger.warning(
-            "spotDL downloaded %d file(s) with %d failed track(s); retrying via SoundCloud/YouTube in batches.",
+            "spotDL downloaded %d file(s) with %d failed track(s); retrying via %s in batches.",
             len(files),
             len(failed_urls),
+            "/".join(retry_providers),
         )
         if on_line:
-            on_line(f"Retrying {len(failed_urls)} failed track(s) via SoundCloud/YouTube...")
+            on_line(f"Retrying {len(failed_urls)} failed track(s) via {'/'.join(retry_providers)}...")
 
         remaining_errors: List[str] = []
-        stop_youtube_retries = False
+        stop_retries = False
         for start in range(0, len(failed_urls), _RETRY_BATCH_SIZE):
             if cancel_event is not None and cancel_event.is_set():
                 raise asyncio.CancelledError("Download cancelled by user")
             batch = failed_urls[start : start + _RETRY_BATCH_SIZE]
-            if stop_youtube_retries:
+            if stop_retries:
                 for url in batch:
-                    remaining_errors.append(f"{url} - Skipped retry (YouTube bot/cookie check)")
+                    remaining_errors.append(f"{url} - Skipped retry (YouTube rate limit/cookie check)")
                 continue
 
             batch_errors: List[str] = []
@@ -490,7 +508,7 @@ class SpotDLRunner:
                     batch,
                     staging_dir,
                     fallback_fmt,
-                    audio_providers=list(_FALLBACK_AUDIO_PROVIDERS),
+                    audio_providers=list(retry_providers),
                     on_line=on_line,
                     on_process=on_process,
                     on_errors=batch_errors.extend,
@@ -500,9 +518,12 @@ class SpotDLRunner:
                 err_s = str(batch_exc)
                 if not batch_errors:
                     batch_errors.append(err_s)
-                if "Sign in to confirm" in err_s or "cookies" in err_s.lower():
-                    stop_youtube_retries = True
-                    # Include remaining URLs from this batch as failed
+                if (
+                    "Sign in to confirm" in err_s
+                    or "cookies" in err_s.lower()
+                    or _is_youtube_rate_limited(err_s)
+                ):
+                    stop_retries = True
                     seen_urls = set(_extract_failed_spotify_urls(batch_errors))
                     for url in batch:
                         if url not in seen_urls:

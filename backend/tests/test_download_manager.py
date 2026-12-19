@@ -404,6 +404,8 @@ async def test_spotdl_audio_provider_error_fallback_and_unwrapped_errors(
     )
     audio_idx = cmd.index("--audio")
     assert cmd[audio_idx + 1 : audio_idx + 3] == ["soundcloud", "youtube"]
+    assert cmd[cmd.index("--threads") + 1] == "1"
+    assert any(arg.startswith("--yt-dlp-args=--sleep-requests 1") for arg in cmd)
     assert "--save-errors" in cmd and str(err_file) in cmd
 
     # Primary provider throws AudioProviderError -> retries with SoundCloud/YouTube fallback and succeeds
