@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import Playlist, PlaylistItem, Setting, Song
@@ -205,7 +205,14 @@ async def enrich_cached_songs_and_sync_composers(
 
             candidates = (
                 await session.execute(
-                    select(Song).where(Song.is_available.is_(True), Song.composer.is_(None))
+                    select(Song).where(
+                        Song.is_available.is_(True),
+                        or_(
+                            Song.composer.is_(None),
+                            func.lower(Song.title) == func.lower(Song.composer),
+                            func.lower(Song.title) == func.lower(Song.artist),
+                        ),
+                    )
                 )
             ).scalars().all()
 

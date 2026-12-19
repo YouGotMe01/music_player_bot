@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Heart,
   ListOrdered,
@@ -15,8 +15,16 @@ import {
 import { usePlayer } from "../context/PlayerContext";
 import { formatTime } from "../utils/format";
 import { ArtworkImage } from "./ArtworkImage";
+import { FullscreenPlayerModal } from "./FullscreenPlayerModal";
+import { isInsideTelegramMiniApp } from "./TelegramMiniAppBridge";
 
-export function PlayerBar({ onToggleFavorite }) {
+const MOBILE_MEDIA_QUERY = "(max-width: 720px)";
+
+export function PlayerBar({
+  onToggleFavorite,
+  expanded = false,
+  onExpandedChange = null,
+}) {
   const {
     currentSong,
     isPlaying,
@@ -39,6 +47,40 @@ export function PlayerBar({ onToggleFavorite }) {
     cycleRepeat,
   } = usePlayer();
   const [mobileVolumeOpen, setMobileVolumeOpen] = useState(false);
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia
+      ? window.matchMedia(MOBILE_MEDIA_QUERY).matches
+      : false
+  );
+
+  const isExpanded = onExpandedChange ? expanded : localExpanded;
+  const setExpanded = onExpandedChange || setLocalExpanded;
+  const isMiniApp =
+    typeof window !== "undefined" && isInsideTelegramMiniApp(window.Telegram?.WebApp);
+  const canExpand = Boolean(currentSong) && (isMobileViewport || isMiniApp);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia(MOBILE_MEDIA_QUERY);
+    const onChange = (e) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (isExpanded && !canExpand) {
+      setExpanded(false);
+    }
+  }, [isExpanded, canExpand, setExpanded]);
+
+  const handleOpenFullscreen = () => {
+    if (!canExpand) return;
+    setMobileVolumeOpen(false);
+    setQueueOpen(false);
+    setExpanded(true);
+  };
 
   const totalDur = duration || currentSong?.duration || 0;
   const effectiveVolume = muted ? 0 : volume;
@@ -46,34 +88,55 @@ export function PlayerBar({ onToggleFavorite }) {
   const progressPct =
     totalDur > 0 ? Math.min(100, Math.max(0, (currentPos / totalDur) * 100)) : 0;
 
-  return (
-    <footer className="player-bar" aria-label="Audio player">
-      <div className="player-track-info">
-        <div className="player-art">
-          <ArtworkImage song={currentSong} size={52} />
-        </div>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div className="song-title-text" data-testid="player-title">
-            {currentSong ? currentSong.title : "Nothing playing"}
-          </div>
-          <div className="song-artist-text" data-testid="player-artist">
-            {currentSong ? currentSong.artist : "Select a song to start"}
-          </div>
-        </div>
-        {currentSong && (
-          <button
-            type="button"
-            className={`icon-btn ${currentSong.is_favorite ? "active" : ""}`}
-            aria-label={currentSong.is_favorite ? "Remove from favorites" : "Add to favorites"}
-            onClick={() => onToggleFavorite(currentSong)}
-          >
-            <Heart
-              size={17}
-              fill={currentSong.is_favorite ? "currentColor" : "none"}
-            />
-          </button>
-        )}
+  const trackContent = (
+    <>
+      <div className="player-art">
+        <ArtworkImage song={currentSong} size={52} />
       </div>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div className="song-title-text" data-testid="player-title">
+          {currentSong ? currentSong.title : "Nothing playing"}
+        </div>
+        <div className="song-artist-text" data-testid="player-artist">
+          {currentSong ? currentSong.artist : "Select a song to start"}
+        </div>
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      <footer className="player-bar" aria-label="Audio player">
+        <div className="player-track-info">
+          {canExpand ? (
+            <button
+              type="button"
+              className="player-track-trigger expandable"
+              aria-label={`Open full player for ${currentSong.title}`}
+              onClick={handleOpenFullscreen}
+            >
+              {trackContent}
+            </button>
+          ) : (
+            <div className="player-track-trigger">{trackContent}</div>
+          )}
+          {currentSong && (
+            <button
+              type="button"
+              className={`icon-btn ${currentSong.is_favorite ? "active" : ""}`}
+              aria-label={currentSong.is_favorite ? "Remove from favorites" : "Add to favorites"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFavorite(currentSong);
+              }}
+            >
+              <Heart
+                size={17}
+                fill={currentSong.is_favorite ? "currentColor" : "none"}
+              />
+            </button>
+          )}
+        </div>
 
       <div className="player-controls-col">
         <div className="player-buttons">
@@ -230,6 +293,14 @@ export function PlayerBar({ onToggleFavorite }) {
           )}
         </div>
       </div>
-    </footer>
+      </footer>
+
+      {isExpanded && canExpand && (
+        <FullscreenPlayerModal
+          onClose={() => setExpanded(false)}
+          onToggleFavorite={onToggleFavorite}
+        />
+      )}
+    </>
   );
 }

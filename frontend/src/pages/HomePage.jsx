@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Disc3, Heart, ListMusic, Play, RefreshCw } from "lucide-react";
 import { api } from "../api/client";
-import { ArtworkImage, PlaylistArtwork } from "../components/ArtworkImage";
+import { PlaylistArtwork } from "../components/ArtworkImage";
 import { EmptyState } from "../components/EmptyState";
 import { FavoriteComposersModal } from "../components/PlaylistModal";
 import { SongTable } from "../components/SongTable";
@@ -71,8 +71,7 @@ export function HomePage({
   onNavigate,
   refreshKey,
 }) {
-  const { currentSong, playSong, playPlaylist } = usePlayer();
-  const [recentAdded, setRecentAdded] = useState([]);
+  const { playPlaylist } = usePlayer();
   const [recentPlayed, setRecentPlayed] = useState([]);
   const [loading, setLoading] = useState(true);
   const [playingPlaylistId, setPlayingPlaylistId] = useState(null);
@@ -84,13 +83,11 @@ export function HomePage({
     setLoading(true);
     setError("");
     Promise.all([
-      api.getRecentlyAdded(12),
       api.getHistory({ limit: 10, unique: true }),
       onRefreshPlaylists ? onRefreshPlaylists() : Promise.resolve(),
     ])
-      .then(([added, hist]) => {
+      .then(([hist]) => {
         if (!active) return;
-        setRecentAdded(added || []);
         setRecentPlayed((hist || []).map((h) => h.song));
       })
       .catch((err) => {
@@ -108,8 +105,8 @@ export function HomePage({
   const handleSyncNow = async () => {
     try {
       await api.triggerSync({ fullRescan: false, wait: true });
-      const added = await api.getRecentlyAdded(12);
-      setRecentAdded(added || []);
+      const hist = await api.getHistory({ limit: 10, unique: true });
+      setRecentPlayed((hist || []).map((h) => h.song));
       await onRefreshPlaylists?.();
     } catch (err) {
       setError(err.message || "Sync failed");
@@ -170,7 +167,7 @@ export function HomePage({
         <div>
           <h1 className="page-title">Home</h1>
           <p className="page-subtitle">
-            Recently played playlists, recent songs &amp; music directors
+            Recently played playlists, songs &amp; music directors
           </p>
         </div>
         <button type="button" className="btn-secondary" onClick={handleSyncNow}>
@@ -208,34 +205,31 @@ export function HomePage({
         </section>
       )}
 
-      {recentPlayed.length > 0 && (
-        <section className="section-block" data-testid="home-recent-songs-section">
-          <h2 className="section-title">Recent Songs</h2>
-          <div className="recent-songs-grid">
-            {recentPlayed.slice(0, 6).map((song) => {
-              const isCurrent = currentSong?.id === song.id;
-              return (
-                <button
-                  key={song.id}
-                  type="button"
-                  className={`recent-song-card ${isCurrent ? "playing" : ""}`}
-                  aria-label={`Play ${song.title}`}
-                  onClick={() => playSong(song, recentPlayed)}
-                >
-                  <div className="recent-song-art-wrap">
-                    <ArtworkImage song={song} size={96} />
-                    <span className="recent-song-play" aria-hidden="true">
-                      <Play size={12} fill="currentColor" style={{ marginLeft: 1 }} />
-                    </span>
-                  </div>
-                  <div className="recent-song-title">{song.title}</div>
-                  <div className="recent-song-artist">{song.artist}</div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      <section className="section-block" data-testid="home-recent-songs-section">
+        <h2 className="section-title">Recently Played</h2>
+        {recentPlayed.length === 0 ? (
+          <EmptyState
+            title="No recently played songs yet"
+            description="Play tracks from your Library or Search to see them here, or upload audio files to your Telegram channel and click Sync Library."
+            action={
+              <button type="button" className="btn-primary" onClick={() => onNavigate("library")}>
+                Open Library
+              </button>
+            }
+          />
+        ) : (
+          <SongTable
+            songs={recentPlayed}
+            alwaysShowThumb={true}
+            onToggleFavorite={(s) =>
+              onToggleFavorite(s, (updated) =>
+                setRecentPlayed((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
+              )
+            }
+            onAddToPlaylistClick={onAddToPlaylistClick}
+          />
+        )}
+      </section>
 
       {composerPlaylists.length > 0 && (
         <section className="section-block" data-testid="home-composer-playlists-section">
@@ -276,31 +270,6 @@ export function HomePage({
           </div>
         </section>
       )}
-
-      <section className="section-block">
-        <h2 className="section-title">Recently Added</h2>
-        {recentAdded.length === 0 ? (
-          <EmptyState
-            title="Your music library is empty"
-            description="Upload audio files to your configured private Telegram channel and click Sync Library."
-            action={
-              <button type="button" className="btn-primary" onClick={() => onNavigate("settings")}>
-                Check Telegram Settings
-              </button>
-            }
-          />
-        ) : (
-          <SongTable
-            songs={recentAdded}
-            onToggleFavorite={(s) =>
-              onToggleFavorite(s, (updated) =>
-                setRecentAdded((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
-              )
-            }
-            onAddToPlaylistClick={onAddToPlaylistClick}
-          />
-        )}
-      </section>
 
       {favoritesModalOpen && (
         <FavoriteComposersModal

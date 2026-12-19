@@ -222,3 +222,58 @@ def test_resolved_keepalive_url():
         ).resolved_keepalive_url
         == "https://custom.example.com/ping"
     )
+
+
+async def test_full_rescan_repairs_composer_name_titles(
+    test_settings: Settings, db_session_factory
+):
+    tg = MockTelegramProvider()
+    ch = MockChannel(
+        chat_id=-1001001,
+        title="My Music",
+        messages={
+            1: TelegramMediaInfo(
+                message_id=1,
+                chat_id=-1001001,
+                is_audio=True,
+                file_id="fid1",
+                file_unique_id="uid1",
+                file_name="Coolie - Powerhouse - Anirudh Ravichander.mp3",
+                title="Powerhouse",
+                performer="Anirudh Ravichander",
+                caption="Title: Powerhouse\nArtist: Anirudh Ravichander\nAlbum: Coolie\nComposer: Anirudh Ravichander",
+                mime_type="audio/mpeg",
+            )
+        },
+    )
+    tg.add_channel(ch)
+
+    # Seed previously mis-indexed row where title was stored as composer name
+    async with db_session_factory() as session:
+        session.add(
+            Song(
+                telegram_chat_id=-1001001,
+                telegram_message_id=1,
+                telegram_file_id="fid1",
+                telegram_file_unique_id="uid1",
+                filename="Coolie - Powerhouse - Anirudh Ravichander.mp3",
+                title="Anirudh Ravichander",
+                artist="Coolie",
+                album="Unknown Album",
+                composer="Anirudh Ravichander",
+                is_available=True,
+            )
+        )
+        await session.commit()
+
+    indexer = ChannelIndexer(test_settings, db_session_factory, tg)
+    await indexer.sync_all(full_rescan=True)
+
+    async with db_session_factory() as session:
+        song = await session.scalar(
+            select(Song).where(Song.telegram_chat_id == -1001001, Song.telegram_message_id == 1)
+        )
+        assert song is not None
+        assert song.title == "Powerhouse"
+        assert song.artist == "Anirudh Ravichander"
+        assert song.album == "Coolie"

@@ -17,8 +17,12 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
 
   // 2. Sync Telegram mock channel & verify library loads
-  await page.getByRole("button", { name: "Sync Library" }).click();
-  await expect(page.getByText("Neon Horizon")).toBeVisible();
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/api/library/sync") && r.ok()),
+    page.getByRole("button", { name: "Sync Library" }).click(),
+  ]);
+  await expect(page.getByRole("heading", { name: "Recently Played", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Recently Added" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Your Library" }).click();
   await expect(page.getByRole("heading", { name: "Your Library" })).toBeVisible();
@@ -55,7 +59,7 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   await expect(seekSlider).toHaveCSS("background-image", /linear-gradient/);
 
   // Volume starts at full (100%, unmuted) and can be adjusted
-  const volSlider = page.getByLabel("Volume");
+  const volSlider = page.getByLabel("Volume", { exact: true });
   await expect(volSlider).toHaveValue("1");
   await expect(page.getByRole("button", { name: "Mute", exact: true })).toBeVisible();
   await volSlider.fill("0.4");
@@ -74,7 +78,10 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   await expect(page.getByTestId("player-title")).toHaveText("Neon Horizon");
 
   // 5. Favorites
-  await page.getByRole("button", { name: "Like Ocean Breeze", exact: true }).click();
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/api/favorites") && r.ok()),
+    page.getByRole("button", { name: "Like Ocean Breeze", exact: true }).click(),
+  ]);
   await page.getByRole("button", { name: "Favorites", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Favorites" })).toBeVisible();
   await expect(page.getByText("Ocean Breeze")).toBeVisible();
@@ -129,9 +136,9 @@ test("full user journey: login, sync, library, search, playback, playlists, favo
   expect(plBox.y).toBeLessThan(rsBox.y);
   expect(rsBox.y).toBeLessThan(compBox.y);
 
-  const firstRecentCard = recentSongsSection.locator(".recent-song-card").first();
-  const cardBox = await firstRecentCard.boundingBox();
-  expect(cardBox.width).toBeLessThanOrEqual(165);
+  const firstRecentRow = recentSongsSection.locator(".song-row:not(.song-row-header)").first();
+  await expect(firstRecentRow).toBeVisible();
+  await expect(firstRecentRow.locator(".song-thumb")).toBeVisible();
 
   // 9. Reloading restores the last played song/playlist queue and resume timestamp
   await page.reload();
@@ -165,7 +172,7 @@ test("mobile viewport layout fits cleanly without horizontal overflow", async ({
   );
   expect(hasOverflow).toBe(false);
 
-  // Home playlists appear on top with compact recent song cards on mobile too
+  // Home playlists appear on top with recently played rows (cover art visible) on mobile too
   await mobileNav.getByRole("button", { name: "Home" }).click();
   const playlistsSection = page.getByTestId("home-playlists-section");
   const recentSongsSection = page.getByTestId("home-recent-songs-section");
@@ -173,8 +180,28 @@ test("mobile viewport layout fits cleanly without horizontal overflow", async ({
     const plBox = await playlistsSection.boundingBox();
     const rsBox = await recentSongsSection.boundingBox();
     expect(plBox.y).toBeLessThan(rsBox.y);
-    const cardBox = await recentSongsSection.locator(".recent-song-card").first().boundingBox();
-    expect(cardBox.width).toBeLessThanOrEqual(140);
+    const firstMobileRow = recentSongsSection.locator(".song-row:not(.song-row-header)").first();
+    if ((await firstMobileRow.count()) > 0) {
+      await expect(firstMobileRow.locator(".song-thumb")).toBeVisible();
+      const thumbBox = await firstMobileRow.locator(".song-thumb").boundingBox();
+      expect(thumbBox.width).toBeGreaterThanOrEqual(36);
+      const homeOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(homeOverflow).toBe(false);
+    }
+  }
+
+  // Open and close mobile Spotify-style fullscreen player when a track is loaded
+  const openFullPlayerBtn = page.getByRole("button", { name: /^Open full player for / });
+  if ((await openFullPlayerBtn.count()) > 0) {
+    await openFullPlayerBtn.click();
+    const fullPlayer = page.getByTestId("fullscreen-player");
+    await expect(fullPlayer).toBeVisible();
+    await expect(fullPlayer.locator(".fullscreen-player-art")).toBeVisible();
+    await expect(fullPlayer.getByLabel("Seek playback position")).toBeVisible();
+    await fullPlayer.getByRole("button", { name: "Minimize player" }).click();
+    await expect(fullPlayer).toHaveCount(0);
   }
 
   await mobileNav.getByRole("button", { name: "Settings" }).click();

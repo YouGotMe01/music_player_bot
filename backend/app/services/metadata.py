@@ -7,6 +7,7 @@ Metadata priority:
 """
 
 from dataclasses import dataclass
+from functools import lru_cache
 import mimetypes
 from pathlib import Path
 import re
@@ -224,13 +225,51 @@ def _extract_composer_from_raw(raw_audio) -> Optional[str]:
     return None
 
 
-def parse_caption_metadata(caption: Optional[str]) -> tuple[Optional[str], Optional[str]]:
-    """Extract optional (album_or_movie, composer) fields from a Telegram message caption."""
-    if not caption:
-        return None, None
+def _norm_compare(value: Optional[str]) -> str:
+    if not value:
+        return ""
+    cleaned = re.sub(r"[.\u2013\u2014_\-]+", " ", value)
+    cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip().casefold()
 
-    album = None
-    composer = None
+
+@lru_cache(maxsize=1)
+def _known_composer_norms() -> frozenset[str]:
+    """Normalized multi-word (or long unique) Tamil composer names for safe swap detection."""
+    try:
+        from app.services.tamil_composers import (
+            COMPOSER_ALIASES,
+            WIKIPEDIA_TAMIL_DIRECTORS,
+            normalize_match_text,
+        )
+
+        names = set(WIKIPEDIA_TAMIL_DIRECTORS)
+        for canonical, vals in COMPOSER_ALIASES.items():
+            names.add(canonical)
+            names.update(vals)
+        norms = set()
+        for n in names:
+            norm = normalize_match_text(n)
+            if norm and (" " in norm or len(norm) >= 9):
+                norms.add(norm)
+        return frozenset(norms)
+    except Exception:
+        return frozenset()
+
+
+def _is_known_composer_exact(value: Optional[str]) -> bool:
+    norm = _norm_compare(value)
+    if not norm:
+        return False
+    return norm in _known_composer_norms()
+
+
+def parse_caption_fields(caption: Optional[str]) -> dict[str, str]:
+    """Extract structured metadata fields (title, artist, album, composer) from a Telegram caption."""
+    fields: dict[str, str] = {}
+    if not caption:
+        return fields
+
     for line in caption.splitlines():
         line_clean = line.strip()
         if not line_clean or ":" not in line_clean:
@@ -240,11 +279,23 @@ def parse_caption_metadata(caption: Optional[str]) -> tuple[Optional[str], Optio
         val_clean = re.sub(r"\s+", " ", val).strip()
         if not val_clean:
             continue
-        if label_norm in ("movie", "album", "film") and album is None:
-            album = val_clean
-        elif label_norm in ("composer", "music", "music director", "md") and composer is None:
-            composer = _clean_composer_value(val_clean)
-    return album, composer
+        if label_norm in ("title", "song", "track") and "title" not in fields:
+            fields["title"] = val_clean
+        elif label_norm in ("artist", "performer", "singer", "singers") and "artist" not in fields:
+            fields["artist"] = val_clean
+        elif label_norm in ("movie", "album", "film") and "album" not in fields:
+            fields["album"] = val_clean
+        elif label_norm in ("composer", "music", "music director", "md") and "composer" not in fields:
+            cleaned_comp = _clean_composer_value(val_clean)
+            if cleaned_comp:
+                fields["composer"] = cleaned_comp
+    return fields
+
+
+def parse_caption_metadata(caption: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Extract optional (album_or_movie, composer) fields from a Telegram message caption."""
+    fields = parse_caption_fields(caption)
+    return fields.get("album"), fields.get("composer")
 
 
 def _extract_artwork_from_mutagen(audio_file) -> tuple[Optional[bytes], Optional[str]]:
@@ -344,30 +395,70 @@ def resolve_metadata(
     telegram_mime_type: Optional[str] = None,
     embedded_file_path: Optional[Path] = None,
 ) -> ExtractedMetadata:
-    """Resolve final track metadata strictly respecting priority:
+    """Resolve final track metadata respecting priority:
 
-    1. Embedded audio metadata
-    2. Original filename
-    3. Telegram-provided audio metadata / caption
+    1. Embedded audio metadata (when local file is present)
+    2. Structured Telegram caption fields (written verbatim from embedded tags on upload)
+    3. Original filename (with swap guard for Title - Composer/Artist filenames)
+    4. Telegram-provided audio metadata
     """
     embedded = extract_embedded_metadata(embedded_file_path) if embedded_file_path else {}
     fn_title, fn_artist, fn_album = parse_filename_metadata(filename)
-    cap_album, cap_composer = parse_caption_metadata(telegram_caption)
+    cap_fields = parse_caption_fields(telegram_caption)
+    cap_title = cap_fields.get("title")
+    cap_artist = cap_fields.get("artist")
+    cap_album = cap_fields.get("album")
+    cap_composer = cap_fields.get("composer")
 
     tg_title = telegram_title.strip() if telegram_title and telegram_title.strip() else None
     tg_artist = (
         telegram_performer.strip() if telegram_performer and telegram_performer.strip() else None
     )
 
+    prefer_tg_over_fn = False
+    if fn_title and fn_artist:
+        nt = _norm_compare(fn_title)
+        na = _norm_compare(fn_artist)
+        ntg_t = _norm_compare(tg_title)
+        ntg_a = _norm_compare(tg_artist)
+        ncomp = _norm_compare(cap_composer)
+
+        # Detect swapped Title - Artist / Title - Composer filenames via Telegram metadata
+        if tg_title and (
+            (ntg_a and nt == ntg_a and nt != ntg_t)
+            or (ntg_t and na == ntg_t and nt != ntg_t)
+            or (fn_album and ntg_t and _norm_compare(fn_album) == ntg_t and nt != ntg_t)
+        ):
+            prefer_tg_over_fn = True
+        # Or when filename title matches caption composer or a known Tamil composer (and artist doesn't)
+        elif (
+            (ncomp and nt == ncomp and na != ncomp)
+            or (_is_known_composer_exact(fn_title) and not _is_known_composer_exact(fn_artist))
+        ):
+            if fn_album:
+                # 3-part "Album - Title - Composer" -> rotate into (title, artist, album)
+                fn_album, fn_title, fn_artist = fn_artist, fn_album, fn_title
+            else:
+                fn_title, fn_artist = fn_artist, fn_title
+
     title = (
         embedded.get("title")
+        or cap_title
+        or (tg_title if prefer_tg_over_fn else None)
         or fn_title
         or tg_title
         or (Path(filename).stem if filename else None)
         or "Untitled Track"
     )
-    artist = embedded.get("artist") or fn_artist or tg_artist or "Unknown Artist"
-    album = embedded.get("album") or fn_album or cap_album or "Unknown Album"
+    artist = (
+        embedded.get("artist")
+        or cap_artist
+        or (tg_artist if prefer_tg_over_fn else None)
+        or fn_artist
+        or tg_artist
+        or "Unknown Artist"
+    )
+    album = embedded.get("album") or cap_album or fn_album or "Unknown Album"
     composer = embedded.get("composer") or cap_composer
 
     duration = embedded.get("duration")

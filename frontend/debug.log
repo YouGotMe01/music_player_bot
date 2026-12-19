@@ -11,3 +11,15 @@
 [1204/192407.910:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
 [1204/193345.324:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
 [1204/193350.339:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/201913.982:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/201918.993:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/201924.592:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/202050.098:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/202054.953:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/202219.204:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/202224.217:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/202227.565:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/202320.926:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/202325.936:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1219/202329.590:WARNING:services\audio\sync_reader.cc:168] ASR: No room in socket buffer.: The pipe is being closed. (0xE8)
+[1219/202331.213:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.

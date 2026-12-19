@@ -25,6 +25,7 @@ function AuthenticatedShell() {
   const [playlists, setPlaylists] = useState([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [addSongTarget, setAddSongTarget] = useState(null);
+  const [playerExpanded, setPlayerExpanded] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const loadPlaylists = useCallback(async () => {
@@ -215,10 +216,19 @@ function AuthenticatedShell() {
         {renderPage()}
       </main>
 
-      <PlayerBar onToggleFavorite={(song) => handleToggleFavorite(song)} />
+      <PlayerBar
+        onToggleFavorite={(song) => handleToggleFavorite(song)}
+        expanded={playerExpanded}
+        onExpandedChange={setPlayerExpanded}
+      />
       <MobileNav activeRoute={route} onNavigate={setRoute} />
       <QueueDrawer />
-      <TelegramMiniAppBridge route={route} onNavigate={setRoute} />
+      <TelegramMiniAppBridge
+        route={route}
+        onNavigate={setRoute}
+        playerExpanded={playerExpanded}
+        onClosePlayer={() => setPlayerExpanded(false)}
+      />
 
       {createOpen && (
         <CreatePlaylistModal

@@ -21,6 +21,7 @@ export function SongTable({
   onMoveSong = null,
   onTrackPlay = null,
   playbackContext = null,
+  alwaysShowThumb = false,
 }) {
   const { currentSong, isPlaying, playSong, togglePlayPause, addToQueue, playNextInQueue } =
     usePlayer();
@@ -33,9 +34,13 @@ export function SongTable({
   if (!songs || songs.length === 0) return null;
 
   return (
-    <div className="song-list" role="table" aria-label="Songs">
+    <div
+      className={`song-list ${alwaysShowThumb ? "song-list-show-thumb" : ""}`}
+      role="table"
+      aria-label="Songs"
+    >
       <div className="song-row song-row-header" role="row">
-        <span>#</span>
+        <span className="song-index-col">#</span>
         <span>Title</span>
         <span className="song-album-col">Album</span>
         <span className="song-duration" style={{ textAlign: "right" }}>Time</span>
@@ -66,20 +71,19 @@ export function SongTable({
               </button>
             </div>
 
-            <div className="song-main">
+            <button
+              type="button"
+              className="song-main song-main-btn"
+              onClick={() => handlePlay(song)}
+            >
               <div className="song-thumb">
                 <ArtworkImage song={song} size={40} />
               </div>
-              <button
-                type="button"
-                className="song-title-wrap"
-                style={{ textAlign: "left" }}
-                onClick={() => handlePlay(song)}
-              >
+              <div className="song-title-wrap">
                 <span className="song-title-text">{song.title}</span>
                 <span className="song-artist-text">{song.artist}</span>
-              </button>
-            </div>
+              </div>
+            </button>
 
             <span className="song-album-text song-album-col">{song.album}</span>
             <span className="song-duration">{formatTime(song.duration)}</span>

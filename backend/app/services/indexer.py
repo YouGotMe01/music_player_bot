@@ -15,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.models import Setting, Song
 from app.services.auto_playlists import sync_composer_playlists
-from app.services.metadata import is_supported_audio, resolve_metadata
+from app.services.metadata import (
+    _norm_compare,
+    is_supported_audio,
+    parse_caption_fields,
+    resolve_metadata,
+)
 from app.services.telegram_client import TelegramMediaInfo, TelegramProvider, TelegramUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -268,11 +273,38 @@ class ChannelIndexer:
                 existing_msg.telegram_file_id = media_info.file_id
                 existing_msg.telegram_file_unique_id = media_info.file_unique_id
                 existing_msg.is_available = True
+                cap_fields = parse_caption_fields(media_info.caption)
+                cur_title_norm = _norm_compare(existing_msg.title)
+                meta_title_norm = _norm_compare(meta.title)
+                title_looks_wrong = (
+                    not cur_title_norm
+                    or existing_msg.title == "Untitled Track"
+                    or (
+                        meta_title_norm
+                        and meta_title_norm != cur_title_norm
+                        and cur_title_norm
+                        in {
+                            _norm_compare(existing_msg.composer),
+                            _norm_compare(meta.composer),
+                            _norm_compare(existing_msg.artist),
+                        }
+                    )
+                )
+                if meta.title and meta.title != "Untitled Track" and (
+                    cap_fields.get("title") or title_looks_wrong
+                ):
+                    existing_msg.title = meta.title
+                if meta.artist and meta.artist != "Unknown Artist" and (
+                    cap_fields.get("artist") or title_looks_wrong
+                ):
+                    existing_msg.artist = meta.artist
                 if meta.duration and not existing_msg.duration:
                     existing_msg.duration = meta.duration
                 if meta.composer and not existing_msg.composer:
                     existing_msg.composer = meta.composer
-                if meta.album and meta.album != "Unknown Album" and existing_msg.album == "Unknown Album":
+                if meta.album and meta.album != "Unknown Album" and (
+                    cap_fields.get("album") or existing_msg.album == "Unknown Album"
+                ):
                     existing_msg.album = meta.album
                 if media_info.has_thumb and not existing_msg.artwork_reference:
                     existing_msg.artwork_reference = media_info.thumb_file_id

@@ -136,3 +136,58 @@ def test_extract_composer_from_vorbis_does_not_raise_value_error():
     with_composer = VCommentDict()
     with_composer["COMPOSER"] = ["Stock Aitken Waterman"]
     assert _extract_composer_from_raw(SimpleNamespace(tags=with_composer)) == "Stock Aitken Waterman"
+
+
+def test_resolve_metadata_caption_and_composer_swap_guards():
+    # 1. Structured caption Title/Artist overrides reversed filename segments
+    meta_cap = resolve_metadata(
+        filename="Leo - Naa Ready - Anirudh Ravichander.flac",
+        telegram_title="Naa Ready",
+        telegram_performer="Anirudh Ravichander, Vijay",
+        telegram_caption=(
+            "Title: Naa Ready\n"
+            "Artist: Anirudh Ravichander, Vijay\n"
+            "Album: Leo\n"
+            "Composer: Anirudh Ravichander"
+        ),
+        embedded_file_path=None,
+    )
+    assert meta_cap.title == "Naa Ready"
+    assert meta_cap.artist == "Anirudh Ravichander, Vijay"
+    assert meta_cap.album == "Leo"
+    assert meta_cap.composer == "Anirudh Ravichander"
+
+    # 2. Without caption, Telegram metadata catches swapped "Title - Artist" filenames
+    meta_tg_swap = resolve_metadata(
+        filename="Kadavule Vidai - Anirudh Ravichander.mp3",
+        telegram_title="Kadavule Vidai",
+        telegram_performer="Anirudh Ravichander",
+        embedded_file_path=None,
+    )
+    assert meta_tg_swap.title == "Kadavule Vidai"
+    assert meta_tg_swap.artist == "Anirudh Ravichander"
+
+    # 3. Without caption or telegram_title, known Tamil composer in 2-part title position swaps safely
+    meta_comp_2 = resolve_metadata(
+        filename="Munbe Vaa - A. R. Rahman.mp3",
+        embedded_file_path=None,
+    )
+    assert meta_comp_2.title == "Munbe Vaa"
+    assert meta_comp_2.artist == "A. R. Rahman"
+
+    # 4. 3-part "Album - Title - Composer" rotates cleanly
+    meta_comp_3 = resolve_metadata(
+        filename="Coolie - Powerhouse - Anirudh Ravichander.mp3",
+        embedded_file_path=None,
+    )
+    assert meta_comp_3.title == "Powerhouse"
+    assert meta_comp_3.artist == "Anirudh Ravichander"
+    assert meta_comp_3.album == "Coolie"
+
+    # 5. Normal "Composer - Title" filename stays untouched
+    meta_normal = resolve_metadata(
+        filename="Anirudh Ravichander - Monica.mp3",
+        embedded_file_path=None,
+    )
+    assert meta_normal.title == "Monica"
+    assert meta_normal.artist == "Anirudh Ravichander"
