@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -57,10 +57,12 @@ class ChannelIndexer:
         settings: Settings,
         session_factory: async_sessionmaker[AsyncSession],
         telegram: TelegramProvider,
+        on_composers_synced: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.settings = settings
         self.session_factory = session_factory
         self.telegram = telegram
+        self._on_composers_synced = on_composers_synced
         self._sync_lock = asyncio.Lock()
         self.progress = SyncProgress()
 
@@ -124,10 +126,19 @@ class ChannelIndexer:
                 self.progress.finished_at = datetime.now(timezone.utc).isoformat()
 
                 async with self.session_factory() as session:
-                    await sync_composer_playlists(session)
+                    await sync_composer_playlists(
+                        session,
+                        artwork_dir=self.settings.artwork_dir_path.resolve(),
+                    )
                     await self._set_setting(session, "last_sync_at", self.progress.finished_at)
                     await self._set_setting(session, "last_sync_status", status_msg)
                     await session.commit()
+
+                if self._on_composers_synced is not None:
+                    try:
+                        self._on_composers_synced()
+                    except Exception as exc:
+                        logger.debug("Composer cover backfill hook failed: %s", exc)
 
             return self.progress
 

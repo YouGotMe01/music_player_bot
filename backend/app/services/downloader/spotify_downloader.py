@@ -118,6 +118,7 @@ def _detect_image_ext(data: bytes) -> Optional[str]:
 async def download_cover_image(
     cover_url: str,
     *,
+    headers: Optional[Dict[str, str]] = None,
     transport: Optional[httpx.AsyncBaseTransport] = None,
 ) -> Optional[Tuple[bytes, str]]:
     """Download a cover image and return (bytes, extension) after magic-byte validation."""
@@ -127,6 +128,7 @@ async def download_cover_image(
         async with httpx.AsyncClient(
             timeout=15.0,
             follow_redirects=True,
+            headers=headers,
             transport=transport,
         ) as client:
             resp = await client.get(cover_url)

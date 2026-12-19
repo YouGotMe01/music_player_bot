@@ -19,6 +19,7 @@ from app.routers import auth, downloader, favorites, history, library, playlists
 from app.security import LoginRateLimiter, SessionTokenManager
 from app.services.auto_playlists import enrich_cached_songs_and_sync_composers
 from app.services.cache import AudioCacheManager
+from app.services.composer_images import backfill_composer_covers
 from app.services.downloader.bot_handlers import register_downloader_handlers
 from app.services.downloader.download_manager import DownloadManager
 from app.services.indexer import ChannelIndexer
@@ -44,7 +45,26 @@ def create_app(
 
     engine, session_factory = create_engine_and_sessionmaker(app_settings.async_database_url)
     tg_client: TelegramProvider = telegram_provider or PyroforkTelegramClient(app_settings)
-    indexer = ChannelIndexer(app_settings, session_factory, tg_client)
+    bg_cover_task: Optional[asyncio.Task] = None
+
+    def schedule_composer_cover_backfill() -> None:
+        nonlocal bg_cover_task
+        if bg_cover_task is not None and not bg_cover_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        bg_cover_task = loop.create_task(
+            backfill_composer_covers(session_factory, app_settings.artwork_dir_path.resolve())
+        )
+
+    indexer = ChannelIndexer(
+        app_settings,
+        session_factory,
+        tg_client,
+        on_composers_synced=schedule_composer_cover_backfill if telegram_provider is None else None,
+    )
     if hasattr(tg_client, "set_on_peer_discovered"):
         tg_client.set_on_peer_discovered(
             lambda: asyncio.create_task(indexer.sync_all(full_rescan=False))
@@ -77,6 +97,7 @@ def create_app(
                 app_settings.cache_dir_path.resolve(),
                 app_settings.artwork_dir_path.resolve(),
                 refresh_wikipedia=True,
+                fetch_composer_covers=telegram_provider is None,
             )
         )
         await tg_client.start()
@@ -128,7 +149,7 @@ def create_app(
         try:
             yield
         finally:
-            for task in (bg_sync_task, bg_keepalive_task, bg_wiki_refresh_task):
+            for task in (bg_sync_task, bg_keepalive_task, bg_wiki_refresh_task, bg_cover_task):
                 if task is not None:
                     task.cancel()
                     with suppress(asyncio.CancelledError):

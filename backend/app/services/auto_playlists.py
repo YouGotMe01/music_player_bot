@@ -13,6 +13,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import Playlist, PlaylistItem, Setting, Song
+from app.services.composer_images import backfill_composer_covers
 from app.services.metadata import resolve_metadata
 from app.services.tamil_composers import (
     WIKIPEDIA_TAMIL_DIRECTORS,
@@ -64,6 +65,8 @@ async def _load_cached_director_names(session: AsyncSession) -> List[str]:
 async def sync_composer_playlists(
     session: AsyncSession,
     director_names: Optional[Sequence[str]] = None,
+    *,
+    artwork_dir: Optional[Path] = None,
 ) -> None:
     """Create and update composer playlists for every composer whose songs exist in Telegram.
 
@@ -112,8 +115,11 @@ async def sync_composer_playlists(
     by_key: Dict[str, Playlist] = {p.auto_key: p for p in existing_playlists if p.auto_key}
 
     changed = False
+    removed_covers: List[str] = []
     for auto_key, playlist in list(by_key.items()):
         if auto_key not in desired_groups:
+            if playlist.cover_image_filename:
+                removed_covers.append(playlist.cover_image_filename)
             await session.delete(playlist)
             by_key.pop(auto_key, None)
             changed = True
@@ -137,6 +143,12 @@ async def sync_composer_playlists(
         await session.flush()
 
     if not by_key:
+        if changed:
+            await session.commit()
+        if removed_covers and artwork_dir is not None:
+            covers_dir = artwork_dir / "playlists"
+            for filename in removed_covers:
+                (covers_dir / Path(filename).name).unlink(missing_ok=True)
         return
 
     managed_ids = [pl.id for pl in by_key.values()]
@@ -179,6 +191,11 @@ async def sync_composer_playlists(
     if changed:
         await session.commit()
 
+    if removed_covers and artwork_dir is not None:
+        covers_dir = artwork_dir / "playlists"
+        for filename in removed_covers:
+            (covers_dir / Path(filename).name).unlink(missing_ok=True)
+
 
 async def enrich_cached_songs_and_sync_composers(
     session_factory: async_sessionmaker[AsyncSession],
@@ -186,6 +203,7 @@ async def enrich_cached_songs_and_sync_composers(
     artwork_dir: Path,
     *,
     refresh_wikipedia: bool = False,
+    fetch_composer_covers: bool = False,
 ) -> None:
     """Populate tags from cached audio files, optionally refresh Wikipedia directors, and sync playlists."""
     try:
@@ -249,6 +267,13 @@ async def enrich_cached_songs_and_sync_composers(
                     await asyncio.to_thread(art_path.write_bytes, meta.artwork_bytes)
                     db_song.artwork_reference = f"embedded:{db_song.id}"
 
-            await sync_composer_playlists(session, director_names=fetched_directors)
+            await sync_composer_playlists(
+                session,
+                director_names=fetched_directors,
+                artwork_dir=artwork_dir,
+            )
+
+        if fetch_composer_covers:
+            await backfill_composer_covers(session_factory, artwork_dir)
     except Exception as exc:
         logger.debug("Startup composer playlist sync skipped/failed: %s", exc)
