@@ -467,6 +467,10 @@ class DownloadManager:
         if self._status_loop_task is None or self._status_loop_task.done():
             self._status_loop_task = asyncio.create_task(self._status_refresh_loop())
 
+    def unregister_status_message(self, chat_id: int, message_id: int) -> None:
+        """Stop auto-updating a closed status board message."""
+        self._status_messages.pop((chat_id, message_id), None)
+
     def format_status_board(self) -> str:
         active = self.list_active_tasks()
         if not active:
@@ -536,6 +540,7 @@ class DownloadManager:
                 InlineKeyboardButton("🛑 Cancel All", callback_data="dl:cancelall"),
             ]
         )
+        rows.append([InlineKeyboardButton("✖ Close", callback_data="dl:close")])
         return InlineKeyboardMarkup(rows)
 
     async def _status_refresh_loop(self) -> None:

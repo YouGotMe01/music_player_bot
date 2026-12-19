@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 import logging
 import re
@@ -689,6 +690,13 @@ def register_downloader_handlers(
             if data == "src:close":
                 await cq.answer()
                 await msg.delete()
+                return
+
+            if data == "dl:close":
+                manager.unregister_status_message(msg.chat.id, msg.id)
+                await cq.answer("Closed")
+                with suppress(Exception):
+                    await msg.delete()
                 return
 
             if data == "dl:refresh":

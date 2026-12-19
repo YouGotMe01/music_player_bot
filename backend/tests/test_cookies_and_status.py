@@ -122,6 +122,10 @@ class _FakeMessage:
         self.reply_to_message = reply_to_message
         self.replies: List[SimpleNamespace] = []
         self.edits: List[SimpleNamespace] = []
+        self.deleted = False
+
+    async def delete(self):
+        self.deleted = True
 
     async def reply_text(self, text: str, reply_markup=None, disable_web_page_preview=False):
         sent = _FakeMessage(
@@ -225,6 +229,30 @@ async def test_enqueue_shows_live_status_and_cookies_commands(
         assert "Active Tasks" in second_reply.text
         assert "2." in second_reply.text
         assert list(mgr._status_messages.keys()) == [(second_reply.chat.id, second_reply.id)]
+
+        # 2b. Active status board includes Close button; clicking it hides message without cancelling tasks
+        btn_callbacks = [
+            btn.callback_data
+            for row in second_reply.reply_markup.inline_keyboard
+            for btn in row
+        ]
+        assert "dl:close" in btn_callbacks
+        answered: List[str] = []
+
+        async def _answer(text: str = "", show_alert: bool = False):
+            answered.append(text)
+
+        cq = SimpleNamespace(
+            data="dl:close",
+            from_user=SimpleNamespace(id=101),
+            message=second_reply,
+            answer=_answer,
+        )
+        await fake_bot.callback_handler(fake_bot, cq)
+        assert second_reply.deleted is True
+        assert (second_reply.chat.id, second_reply.id) not in mgr._status_messages
+        assert len(mgr.list_active_tasks()) == 2
+        assert answered == ["Closed"]
 
         # 3. /cookies rejected in group chat
         grp_msg = _FakeMessage("/cookies", chat_id=-10099, chat_type="ChatType.SUPERGROUP", msg_id=3)
