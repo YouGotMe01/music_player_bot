@@ -20,9 +20,11 @@ from app.services.downloader.masstamilan import MassAlbum, MassTrack
 from app.services.downloader.spotify_downloader import (
     SpotDLError,
     SpotDLRunner,
+    _extract_failed_spotify_urls,
     _extract_first_error_url,
     _read_saved_errors,
     build_subprocess_env,
+    canonicalize_spotify_url,
 )
 from app.services.downloader.web_downloader import (
     WebMusicDownloader,
@@ -74,6 +76,7 @@ class _FakeSpotDLRunner:
         quality: str = "auto",
         on_line=None,
         on_process=None,
+        on_errors=None,
         cancel_event=None,
     ) -> List[Path]:
         staging_dir.mkdir(parents=True, exist_ok=True)
@@ -415,6 +418,7 @@ async def test_spotdl_audio_provider_error_fallback_and_unwrapped_errors(
         audio_providers=None,
         on_line=None,
         on_process=None,
+        on_errors=None,
         cancel_event=None,
     ):
         calls.append((audio_format, list(audio_providers) if audio_providers else None))
@@ -452,6 +456,7 @@ async def test_spotdl_audio_provider_error_fallback_and_unwrapped_errors(
         audio_providers=None,
         on_line=None,
         on_process=None,
+        on_errors=None,
         cancel_event=None,
     ):
         calls.append((audio_format, list(audio_providers) if audio_providers else None))
@@ -472,3 +477,70 @@ async def test_spotdl_audio_provider_error_fallback_and_unwrapped_errors(
         raise AssertionError("Expected SpotDLError")
     except SpotDLError as exc:
         assert "Underlying yt-dlp error:" in str(exc)
+
+
+async def test_spotdl_partial_playlist_retries_failed_tracks_and_reports_errors(
+    test_settings: Settings, tmp_path: Path, monkeypatch
+):
+    dirty_url = (
+        "https://open.spotify.com/playlist/6U6ik3Y2TxjWZmJLaemzSY"
+        "?si=gGb80nXjQDy_kCEC0w7Yng&utm_source=copy-link&sci=spotify%3Acard-config%3A6ZEY65BtIwYsHIajHq0Yrk"
+    )
+    assert (
+        canonicalize_spotify_url(dirty_url)
+        == "https://open.spotify.com/playlist/6U6ik3Y2TxjWZmJLaemzSY"
+    )
+
+    err_file = tmp_path / ".spotdl-errors.txt"
+    failed_lines = [
+        f"https://open.spotify.com/track/track{i:02d} - AudioProviderError: YT-DLP download error"
+        for i in range(25)
+    ]
+    err_file.write_text("2026-12-19-23-00-00\n" + "\n".join(failed_lines) + "\n", encoding="utf-8")
+    all_errs = _read_saved_errors(err_file)
+    assert len(all_errs) == 25
+    assert len(_extract_failed_spotify_urls(all_errs)) == 25
+
+    runner = SpotDLRunner(test_settings)
+    calls: list[tuple[object, str, list[str]]] = []
+    f_primary = tmp_path / "p1.mp3"
+    f_retry = tmp_path / "r1.mp3"
+
+    async def fake_partial(
+        target,
+        _dir,
+        audio_format,
+        *,
+        audio_providers=None,
+        on_line=None,
+        on_process=None,
+        on_errors=None,
+        cancel_event=None,
+    ):
+        calls.append((target, audio_format, list(audio_providers or [])))
+        if len(calls) == 1:
+            assert target == "https://open.spotify.com/playlist/6U6ik3Y2TxjWZmJLaemzSY"
+            f_primary.write_bytes(b"ok")
+            if on_errors:
+                on_errors(all_errs)
+            return [f_primary]
+        if len(calls) == 2:
+            assert isinstance(target, list) and len(target) == 20
+            f_retry.write_bytes(b"recovered")
+            if on_errors:
+                on_errors([f"{target[0]} - LookupError: No results"])
+            return [f_retry]
+        assert isinstance(target, list) and len(target) == 5
+        if on_errors:
+            on_errors([f"{u} - LookupError: No results" for u in target[:2]])
+        return []
+
+    monkeypatch.setattr(runner, "_run_once", fake_partial)
+    reported: list[str] = []
+    files = await runner.download(dirty_url, tmp_path, quality="auto", on_errors=reported.extend)
+
+    assert len(files) == 2
+    assert len(calls) == 3
+    assert calls[1][1:] == ("320", ["soundcloud", "youtube"])
+    assert calls[2][1:] == ("320", ["soundcloud", "youtube"])
+    assert len(reported) == 3

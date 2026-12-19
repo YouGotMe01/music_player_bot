@@ -766,21 +766,30 @@ class DownloadManager:
         task.stage = "Downloading (spotDL)"
 
         def on_line(line: str) -> None:
-            if "downloaded" in line.lower() or "downloading" in line.lower():
+            if (
+                "downloaded" in line.lower()
+                or "downloading" in line.lower()
+                or "retrying" in line.lower()
+            ):
                 task.current_track_name = line[:70]
 
         def on_proc(proc: Optional[asyncio.subprocess.Process]) -> None:
             task.active_process = proc
 
+        partial_errors: List[str] = []
         files = await self.spotdl.download(
             task.query_or_url,
             staging_dir,
             quality=task.quality,
             on_line=on_line,
             on_process=on_proc,
+            on_errors=partial_errors.extend,
             cancel_event=task.cancel_event,
         )
-        task.total_tracks = len(files)
+        task.failed_tracks += len(partial_errors)
+        if partial_errors and not task.error_message:
+            task.error_message = partial_errors[0][:300]
+        task.total_tracks = len(files) + len(partial_errors)
 
         for idx, audio_path in enumerate(files, start=1):
             if task.cancel_event.is_set():
@@ -955,12 +964,17 @@ class DownloadManager:
                 if task.created_playlist_name
                 else ""
             )
+            err_line = (
+                f"\nSample error: `{task.error_message[:250]}`"
+                if task.failed_tracks > 0 and task.error_message
+                else ""
+            )
             msg = (
                 f"✅ **Completed:** `{task.title}` (`{task.gid}`)\n"
                 f"Uploaded: **{task.uploaded_tracks}** | "
                 f"Skipped duplicates: **{task.skipped_duplicates}** | "
                 f"Failed: **{task.failed_tracks}**"
-                f"{pl_line}"
+                f"{pl_line}{err_line}"
             )
         elif task.status == "cancelled":
             msg = (

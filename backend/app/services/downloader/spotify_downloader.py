@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import httpx
 
@@ -25,10 +25,19 @@ _SPOTIFY_URL_RE = re.compile(
     r"^(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?(?:track|album|playlist|artist)/[A-Za-z0-9]+|spotify:(?:track|album|playlist|artist):[A-Za-z0-9]+)",
     re.IGNORECASE,
 )
+_SPOTIFY_CANONICAL_RE = re.compile(
+    r"^(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist|artist)/([A-Za-z0-9]+)|spotify:(track|album|playlist|artist):([A-Za-z0-9]+))",
+    re.IGNORECASE,
+)
+_SPOTIFY_TRACK_URL_RE = re.compile(
+    r"https?://open\.spotify\.com/(?:intl-[a-z-]+/)?track/[A-Za-z0-9]+",
+    re.IGNORECASE,
+)
 _SPOTIFY_PLAYLIST_RE = re.compile(
     r"^(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?playlist/([A-Za-z0-9]+)|spotify:playlist:([A-Za-z0-9]+))",
     re.IGNORECASE,
 )
+_RETRY_BATCH_SIZE = 20
 _MAX_COVER_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 
@@ -49,6 +58,17 @@ class SpotDLError(RuntimeError):
 def is_spotify_url(text: str) -> bool:
     """Return True if text is a Spotify track/album/playlist/artist URL or URI."""
     return bool(_SPOTIFY_URL_RE.match(text.strip()))
+
+
+def canonicalize_spotify_url(text: str) -> str:
+    """Strip tracking query parameters from Spotify URLs, leaving search queries intact."""
+    stripped = text.strip()
+    match = _SPOTIFY_CANONICAL_RE.match(stripped)
+    if not match:
+        return stripped
+    kind = (match.group(1) or match.group(3)).lower()
+    item_id = match.group(2) or match.group(4)
+    return f"https://open.spotify.com/{kind}/{item_id}"
 
 
 def extract_spotify_playlist_id(text: str) -> Optional[str]:
@@ -179,7 +199,7 @@ _DEFAULT_AUDIO_PROVIDERS = ["youtube-music", "youtube", "soundcloud"]
 _FALLBACK_AUDIO_PROVIDERS = ["soundcloud", "youtube"]
 
 
-def _read_saved_errors(errors_path: Path, limit: int = 5) -> List[str]:
+def _read_saved_errors(errors_path: Path, limit: Optional[int] = None) -> List[str]:
     """Read unwrapped error lines written by spotDL `--save-errors`."""
     if not errors_path.exists():
         return []
@@ -192,7 +212,22 @@ def _read_saved_errors(errors_path: Path, limit: int = 5) -> List[str]:
         for ln in raw_lines
         if ln.strip() and not _SAVED_ERRORS_TS_RE.match(ln.strip())
     ]
-    return lines[-limit:]
+    return lines[-limit:] if limit is not None else lines
+
+
+def _extract_failed_spotify_urls(lines: Sequence[str]) -> List[str]:
+    """Extract unique canonical Spotify track URLs from spotDL error lines."""
+    seen: set[str] = set()
+    urls: List[str] = []
+    for line in lines:
+        match = _SPOTIFY_TRACK_URL_RE.search(line)
+        if not match:
+            continue
+        canonical = canonicalize_spotify_url(match.group(0))
+        if canonical not in seen:
+            seen.add(canonical)
+            urls.append(canonical)
+    return urls
 
 
 def _extract_first_error_url(lines: List[str]) -> Optional[str]:
@@ -236,7 +271,7 @@ class SpotDLRunner:
 
     def build_command(
         self,
-        query_or_url: str,
+        query_or_url: Union[str, Sequence[str]],
         audio_format: str,
         *,
         cookies_path: Optional[Path] = None,
@@ -246,10 +281,15 @@ class SpotDLRunner:
         """Construct the spotDL CLI invocation without mutating Spotify metadata."""
         fmt = "flac" if audio_format == "flac" else "mp3"
         providers = audio_providers or list(_DEFAULT_AUDIO_PROVIDERS)
+        targets = (
+            [canonicalize_spotify_url(item) for item in query_or_url if item.strip()]
+            if isinstance(query_or_url, (list, tuple))
+            else [canonicalize_spotify_url(query_or_url)]
+        )
         cmd = [
             *self.resolve_spotdl_prefix(),
             "download",
-            query_or_url.strip(),
+            *targets,
             "--format",
             fmt,
             "--audio",
@@ -336,80 +376,161 @@ class SpotDLRunner:
         quality: str = "auto",
         on_line: Optional[Callable[[str], None]] = None,
         on_process: Optional[Callable[[Optional[asyncio.subprocess.Process]], None]] = None,
+        on_errors: Optional[Callable[[List[str]], None]] = None,
         cancel_event: Optional[asyncio.Event] = None,
     ) -> List[Path]:
-        """Download Spotify URL/query into staging_dir and return downloaded audio files."""
+        """Download Spotify URL/query into staging_dir, retrying failed tracks via fallback providers."""
         staging_dir.mkdir(parents=True, exist_ok=True)
+        clean_target = canonicalize_spotify_url(query_or_url)
         prefer = self.settings.download_prefer_format.strip().lower()
         if quality in ("flac", "mp3", "320", "128"):
             target_fmt = quality
         else:
             target_fmt = "flac" if prefer == "flac" else "320"
 
+        primary_errors: List[str] = []
         try:
-            return await self._run_once(
-                query_or_url,
+            files = await self._run_once(
+                clean_target,
                 staging_dir,
                 target_fmt,
                 audio_providers=list(_DEFAULT_AUDIO_PROVIDERS),
                 on_line=on_line,
                 on_process=on_process,
+                on_errors=primary_errors.extend,
                 cancel_event=cancel_event,
             )
         except SpotDLError as first_exc:
             if collect_audio_files(staging_dir):
-                return collect_audio_files(staging_dir)
-            if cancel_event is not None and cancel_event.is_set():
-                raise asyncio.CancelledError("Download cancelled by user")
+                files = collect_audio_files(staging_dir)
+            else:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise asyncio.CancelledError("Download cancelled by user")
 
-            err_text = str(first_exc)
-            if "AudioProviderError" in err_text or "YT-DLP download error" in err_text:
-                fallback_fmt = "320" if (quality == "auto" and target_fmt == "flac") else target_fmt
-                logger.warning(
-                    "spotDL hit AudioProviderError on primary provider; retrying with SoundCloud/YouTube fallback."
-                )
-                if on_line:
-                    on_line("Primary audio source failed, retrying via SoundCloud/YouTube...")
-                try:
+                err_text = str(first_exc)
+                if "AudioProviderError" in err_text or "YT-DLP download error" in err_text:
+                    fallback_fmt = "320" if (quality == "auto" and target_fmt == "flac") else target_fmt
+                    logger.warning(
+                        "spotDL hit AudioProviderError on primary provider; retrying with SoundCloud/YouTube fallback."
+                    )
+                    if on_line:
+                        on_line("Primary audio source failed, retrying via SoundCloud/YouTube...")
+                    try:
+                        return await self._run_once(
+                            clean_target,
+                            staging_dir,
+                            fallback_fmt,
+                            audio_providers=list(_FALLBACK_AUDIO_PROVIDERS),
+                            on_line=on_line,
+                            on_process=on_process,
+                            cancel_event=cancel_event,
+                        )
+                    except SpotDLError as fallback_exc:
+                        if (
+                            "Underlying yt-dlp error:" in err_text
+                            and "Underlying yt-dlp error:" not in str(fallback_exc)
+                        ):
+                            raise first_exc from fallback_exc
+                        raise
+
+                # Automatic fallback to 320kbps MP3 when auto mode requested FLAC and it failed
+                if quality == "auto" and target_fmt == "flac":
+                    logger.warning("spotDL FLAC download failed; falling back to 320kbps MP3.")
+                    if on_line:
+                        on_line("FLAC unavailable, falling back to 320kbps MP3...")
                     return await self._run_once(
-                        query_or_url,
+                        clean_target,
                         staging_dir,
-                        fallback_fmt,
-                        audio_providers=list(_FALLBACK_AUDIO_PROVIDERS),
+                        "320",
+                        audio_providers=list(_DEFAULT_AUDIO_PROVIDERS),
                         on_line=on_line,
                         on_process=on_process,
                         cancel_event=cancel_event,
                     )
-                except SpotDLError as fallback_exc:
-                    if "Underlying yt-dlp error:" in err_text and "Underlying yt-dlp error:" not in str(fallback_exc):
-                        raise first_exc from fallback_exc
-                    raise
+                raise
 
-            # Automatic fallback to 320kbps MP3 when auto mode requested FLAC and it failed
-            if quality == "auto" and target_fmt == "flac":
-                logger.warning("spotDL FLAC download failed; falling back to 320kbps MP3.")
-                if on_line:
-                    on_line("FLAC unavailable, falling back to 320kbps MP3...")
-                return await self._run_once(
-                    query_or_url,
+        if not primary_errors:
+            return files
+
+        failed_urls = _extract_failed_spotify_urls(primary_errors)
+        if not failed_urls:
+            logger.warning(
+                "spotDL partial failure: %d error(s) after downloading %d file(s). Sample: %s",
+                len(primary_errors),
+                len(files),
+                primary_errors[0],
+            )
+            if on_errors:
+                on_errors(primary_errors)
+            return files
+
+        fallback_fmt = "320" if (quality == "auto" and target_fmt == "flac") else target_fmt
+        logger.warning(
+            "spotDL downloaded %d file(s) with %d failed track(s); retrying via SoundCloud/YouTube in batches.",
+            len(files),
+            len(failed_urls),
+        )
+        if on_line:
+            on_line(f"Retrying {len(failed_urls)} failed track(s) via SoundCloud/YouTube...")
+
+        remaining_errors: List[str] = []
+        stop_youtube_retries = False
+        for start in range(0, len(failed_urls), _RETRY_BATCH_SIZE):
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError("Download cancelled by user")
+            batch = failed_urls[start : start + _RETRY_BATCH_SIZE]
+            if stop_youtube_retries:
+                for url in batch:
+                    remaining_errors.append(f"{url} - Skipped retry (YouTube bot/cookie check)")
+                continue
+
+            batch_errors: List[str] = []
+            try:
+                await self._run_once(
+                    batch,
                     staging_dir,
-                    "320",
-                    audio_providers=list(_DEFAULT_AUDIO_PROVIDERS),
+                    fallback_fmt,
+                    audio_providers=list(_FALLBACK_AUDIO_PROVIDERS),
                     on_line=on_line,
                     on_process=on_process,
+                    on_errors=batch_errors.extend,
                     cancel_event=cancel_event,
                 )
-            raise
+            except SpotDLError as batch_exc:
+                err_s = str(batch_exc)
+                if not batch_errors:
+                    batch_errors.append(err_s)
+                if "Sign in to confirm" in err_s or "cookies" in err_s.lower():
+                    stop_youtube_retries = True
+                    # Include remaining URLs from this batch as failed
+                    seen_urls = set(_extract_failed_spotify_urls(batch_errors))
+                    for url in batch:
+                        if url not in seen_urls:
+                            batch_errors.append(f"{url} - {err_s.splitlines()[0]}")
+            remaining_errors.extend(batch_errors)
+
+        all_files = collect_audio_files(staging_dir)
+        if remaining_errors:
+            logger.warning(
+                "spotDL finished with %d file(s) and %d remaining failed track(s). First error: %s",
+                len(all_files),
+                len(remaining_errors),
+                remaining_errors[0],
+            )
+            if on_errors:
+                on_errors(remaining_errors)
+        return all_files
 
     async def _run_once(
         self,
-        query_or_url: str,
+        query_or_url: Union[str, Sequence[str]],
         staging_dir: Path,
         audio_format: str,
         *,
         audio_providers: Optional[List[str]] = None,
         on_line: Optional[Callable[[str], None]],
         on_process: Optional[Callable[[Optional[asyncio.subprocess.Process]], None]],
+        on_errors: Optional[Callable[[List[str]], None]] = None,
         cancel_event: Optional[asyncio.Event],
     ) -> List[Path]:
         cookies_path = prepare_cookies_copy(self.settings, staging_dir)
@@ -439,9 +560,11 @@ class SpotDLRunner:
             "AudioProviderError",
             "FFmpegError",
             "SpotifyError",
+            "LookupError",
             "Sign in to confirm",
         )
         underlying_ytdlp_error: Optional[str] = None
+        all_saved_errors: List[str] = []
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -493,9 +616,10 @@ class SpotDLRunner:
                     on_process(None)
 
             files = collect_audio_files(staging_dir)
-            saved_errors = _read_saved_errors(save_errors_path)
-            if not files:
-                err_url = _extract_first_error_url(saved_errors or error_lines or recent_lines)
+            all_saved_errors = _read_saved_errors(save_errors_path)
+            saved_errors = all_saved_errors[-5:]
+            if not files or all_saved_errors:
+                err_url = _extract_first_error_url(all_saved_errors or error_lines or recent_lines)
                 if err_url:
                     underlying_ytdlp_error = await self._probe_ytdlp_error(
                         err_url,
@@ -524,6 +648,15 @@ class SpotDLRunner:
             msg = f"spotDL completed without producing any audio files.{f' Details: {reason}' if reason else ''}"
             logger.warning("%s", msg)
             raise SpotDLError(append_cookie_hint(msg, used_cookies=used_cookies))
+
+        if all_saved_errors and on_errors:
+            reported = list(all_saved_errors)
+            if underlying_ytdlp_error:
+                reported[0] = append_cookie_hint(
+                    f"{reported[0]} | Underlying yt-dlp error: {underlying_ytdlp_error}",
+                    used_cookies=used_cookies,
+                )
+            on_errors(reported)
         return files
 
     @staticmethod
