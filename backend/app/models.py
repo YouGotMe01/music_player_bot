@@ -90,6 +90,9 @@ class Playlist(Base):
     is_favorite: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, index=True
     )
+    cover_image_filename: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, default=None
+    )
     last_played_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None, index=True
     )

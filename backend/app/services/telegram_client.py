@@ -795,6 +795,7 @@ class PyroforkTelegramClient:
         progress_cb: Optional[Callable[[int, int], None]] = None,
     ) -> TelegramMediaInfo:
         """Upload an audio file to a Telegram channel using the bot client."""
+        from pyrogram import enums
         from pyrogram.errors import FloodWait
 
         bot_client = self.get_bot_client()
@@ -802,6 +803,12 @@ class PyroforkTelegramClient:
             raise TelegramUnavailableError(
                 "Telegram Bot client is not active. Configure BOT_TOKEN to upload via bot."
             )
+
+        parse_mode = (
+            enums.ParseMode.HTML
+            if caption and ("<b>" in caption and "</b>" in caption)
+            else enums.ParseMode.DISABLED
+        )
 
         target_ref: Union[int, str] = chat_id
         for attempt in range(3):
@@ -815,6 +822,7 @@ class PyroforkTelegramClient:
                     duration=duration or 0,
                     thumb=str(thumb_path) if thumb_path and thumb_path.exists() else None,
                     caption=caption,
+                    parse_mode=parse_mode,
                     progress=progress_cb,
                 )
                 resolved_chat_id = (

@@ -111,6 +111,10 @@ async def _migrate_legacy_columns(conn) -> None:
         await conn.execute(
             text("ALTER TABLE playlists ADD COLUMN is_favorite BOOLEAN NOT NULL DEFAULT 0")
         )
+    if col_names and "cover_image_filename" not in col_names:
+        await conn.execute(
+            text("ALTER TABLE playlists ADD COLUMN cover_image_filename VARCHAR(255)")
+        )
     await conn.execute(
         text("CREATE INDEX IF NOT EXISTS ix_playlists_last_played ON playlists (last_played_at)")
     )

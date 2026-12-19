@@ -6,26 +6,35 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import html
 import io
 import logging
 from pathlib import Path
+import re
 import shutil
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import desc, select
+from mutagen import File as MutagenFile
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.models import DownloadJob, utc_now
+from app.models import DownloadJob, Playlist, PlaylistItem, Song, utc_now
 from app.services.downloader.duplicate_check import find_duplicate_song
 from app.services.downloader.masstamilan import (
     MassAlbum,
     MasstamilanScraper,
     safe_extract_zip,
 )
-from app.services.downloader.spotify_downloader import SpotDLRunner
+from app.services.downloader.spotify_downloader import (
+    SpotDLRunner,
+    SpotifyPlaylistInfo,
+    download_cover_image,
+    fetch_spotify_playlist_info,
+    is_spotify_playlist_url,
+)
 from app.services.downloader.web_downloader import WebMusicDownloader
 from app.services.indexer import ChannelIndexer
 from app.services.metadata import extract_embedded_metadata, resolve_metadata
@@ -91,6 +100,137 @@ def _build_temp_thumbnail(
         return None
 
 
+def _read_first_easy_tag(tags, keys: Tuple[str, ...]) -> Optional[str]:
+    if not tags:
+        return None
+    for key in keys:
+        val = tags.get(key)
+        if not val:
+            continue
+        item = val[0] if isinstance(val, (list, tuple)) else val
+        cleaned = str(item).strip()
+        if cleaned:
+            return cleaned
+    return None
+
+
+def extract_audio_quality_details(file_path: Path) -> Dict[str, str]:
+    """Read-only extraction of audio format, quality metrics, and extra display tags via mutagen."""
+    details: Dict[str, str] = {}
+    ext_fmt = file_path.suffix.lstrip(".").upper()
+    if ext_fmt:
+        details["format"] = ext_fmt
+
+    if not file_path.exists() or file_path.stat().st_size == 0:
+        return details
+
+    try:
+        raw_audio = MutagenFile(file_path, easy=False)
+        easy_audio = MutagenFile(file_path, easy=True)
+    except Exception:
+        return details
+
+    info = getattr(raw_audio, "info", None) or getattr(easy_audio, "info", None)
+    quality_parts: List[str] = []
+    if ext_fmt:
+        quality_parts.append(ext_fmt)
+
+    if info is not None:
+        bits = getattr(info, "bits_per_sample", None)
+        if isinstance(bits, int) and bits > 0:
+            details["bit_depth"] = f"{bits}-bit"
+            quality_parts.append(f"{bits}-bit")
+
+        sample_rate = getattr(info, "sample_rate", None)
+        if isinstance(sample_rate, (int, float)) and sample_rate > 0:
+            khz = f"{sample_rate / 1000:g} kHz"
+            details["sample_rate"] = khz
+            quality_parts.append(khz)
+
+        bitrate = getattr(info, "bitrate", None)
+        if isinstance(bitrate, (int, float)) and bitrate > 0:
+            kbps = int(round(bitrate / 1000))
+            if kbps > 0:
+                details["bitrate"] = f"{kbps} kbps"
+                quality_parts.append(f"{kbps} kbps")
+
+    if quality_parts:
+        details["quality"] = " • ".join(quality_parts)
+
+    tags = getattr(easy_audio, "tags", None)
+    if tags:
+        raw_date = _read_first_easy_tag(tags, ("date", "year", "originaldate"))
+        if raw_date:
+            yr_m = re.match(r"(\d{4})", raw_date)
+            details["year"] = yr_m.group(1) if yr_m else raw_date[:16]
+        genre = _read_first_easy_tag(tags, ("genre",))
+        if genre:
+            details["genre"] = genre
+        track = _read_first_easy_tag(tags, ("tracknumber",))
+        if track:
+            details["track"] = track
+
+    return details
+
+
+def format_audio_caption(file_path: Path, embedded: dict, resolved) -> str:
+    """Build a Telegram HTML caption with metadata labels, values, and audio quality."""
+    extra = extract_audio_quality_details(file_path)
+    title = str(embedded.get("title") or resolved.title or file_path.stem).strip()
+    artist = str(embedded.get("artist") or resolved.artist or "").strip()
+    album = str(embedded.get("album") or resolved.album or "").strip()
+    composer = str(embedded.get("composer") or resolved.composer or "").strip()
+    duration = embedded.get("duration") or resolved.duration
+
+    fields: List[Tuple[str, str]] = []
+    if title:
+        fields.append(("Title", title))
+    if artist and artist.casefold() != "unknown artist":
+        fields.append(("Artist", artist))
+    if album and album.casefold() != "unknown album":
+        fields.append(("Album", album))
+    if composer:
+        fields.append(("Composer", composer))
+    if extra.get("year"):
+        fields.append(("Year", extra["year"]))
+    if extra.get("genre"):
+        fields.append(("Genre", extra["genre"]))
+    if extra.get("track"):
+        fields.append(("Track", extra["track"]))
+    if duration and duration > 0:
+        fields.append(("Duration", format_duration(duration)))
+    if extra.get("quality"):
+        fields.append(("Quality", extra["quality"]))
+    elif resolved.audio_codec:
+        fields.append(("Quality", str(resolved.audio_codec)))
+
+    try:
+        size_bytes = file_path.stat().st_size
+        if size_bytes > 0:
+            fields.append(("Size", format_bytes(size_bytes)))
+    except OSError:
+        pass
+
+    lines: List[str] = []
+    visible_len = 0
+    for label, value in fields:
+        clean_val = value.strip()
+        if not clean_val:
+            continue
+        plain_line = f"{label}: {clean_val}"
+        addition = len(plain_line) + (1 if lines else 0)
+        if visible_len + addition > 1020:
+            remaining = 1020 - visible_len - len(label) - 4
+            if remaining > 12:
+                clipped = clean_val[:remaining].rstrip() + "..."
+                lines.append(f"<b>{html.escape(label)}:</b> {html.escape(clipped)}")
+            break
+        lines.append(f"<b>{html.escape(label)}:</b> {html.escape(clean_val)}")
+        visible_len += addition
+
+    return "\n".join(lines)
+
+
 @dataclass
 class DownloadTask:
     """Runtime representation of a download + upload job."""
@@ -128,6 +268,11 @@ class DownloadTask:
     selected_indices: Optional[List[int]] = field(default=None, repr=False)
     _last_bytes: int = field(default=0, repr=False)
     _last_tick: float = field(default_factory=time.monotonic, repr=False)
+    _playlist_info: Optional[SpotifyPlaylistInfo] = field(default=None, repr=False)
+    _uploaded_refs: List[Tuple[int, int]] = field(default_factory=list, repr=False)
+    _existing_song_ids: List[int] = field(default_factory=list, repr=False)
+    created_playlist_name: Optional[str] = None
+    created_playlist_count: int = 0
 
     def update_transfer_progress(self, current: int, total: int) -> None:
         now = time.monotonic()
@@ -459,6 +604,10 @@ class DownloadManager:
                     task.stage = "Indexing"
                     await self.indexer.sync_all(full_rescan=False)
 
+                if task._playlist_info is not None and (task._uploaded_refs or task._existing_song_ids):
+                    task.stage = "Creating Playlist"
+                    await self._sync_spotify_playlist(task)
+
                 task.status = "completed"
                 task.stage = "Completed"
                 task.progress_pct = 100.0
@@ -601,6 +750,14 @@ class DownloadManager:
             await self._check_and_upload_file(task, audio_path)
 
     async def _execute_spotify(self, task: DownloadTask, staging_dir: Path) -> None:
+        if is_spotify_playlist_url(task.query_or_url):
+            task.stage = "Fetching Playlist Info"
+            info = await fetch_spotify_playlist_info(task.query_or_url)
+            if info is not None:
+                task._playlist_info = info
+                task.title = info.name
+                await self._persist_job(task)
+
         task.stage = "Downloading (spotDL)"
 
         def on_line(line: str) -> None:
@@ -644,6 +801,7 @@ class DownloadManager:
                 )
                 if dup is not None:
                     task.skipped_duplicates += 1
+                    task._existing_song_ids.append(dup.id)
                     audio_path.unlink(missing_ok=True)
                     return
 
@@ -651,6 +809,7 @@ class DownloadManager:
         if target_channel is None:
             raise RuntimeError("No UPLOAD_CHANNEL_ID or TELEGRAM_CHANNEL_IDS configured.")
 
+        caption = format_audio_caption(audio_path, embedded, resolved)
         thumb_path = _build_temp_thumbnail(
             embedded.get("artwork_bytes"),
             audio_path.parent / f".thumb_{uuid.uuid4().hex[:6]}.jpg",
@@ -661,16 +820,19 @@ class DownloadManager:
                     raise asyncio.CancelledError()
                 task.stage = "Uploading"
                 task.reset_transfer_counters()
-                await self.telegram.upload_audio(
+                uploaded_info = await self.telegram.upload_audio(
                     target_channel,
                     audio_path,
                     title=embedded.get("title") or resolved.title,
                     performer=embedded.get("artist") or resolved.artist,
                     duration=embedded.get("duration") or resolved.duration,
                     thumb_path=thumb_path,
+                    caption=caption,
                     progress_cb=task.update_transfer_progress,
                 )
                 task.uploaded_tracks += 1
+                if uploaded_info is not None and uploaded_info.chat_id and uploaded_info.message_id:
+                    task._uploaded_refs.append((uploaded_info.chat_id, uploaded_info.message_id))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -683,15 +845,117 @@ class DownloadManager:
                 thumb_path.unlink(missing_ok=True)
             audio_path.unlink(missing_ok=True)
 
+    async def _sync_spotify_playlist(self, task: DownloadTask) -> None:
+        """Create or update an editable app playlist with the Spotify playlist's name and cover image."""
+        info = task._playlist_info
+        if info is None:
+            return
+
+        cover_result: Optional[Tuple[bytes, str]] = None
+        if info.cover_url:
+            cover_result = await download_cover_image(info.cover_url)
+
+        async with self.session_factory() as session:
+            # Preserve track ordering across both newly indexed uploads and pre-existing duplicates
+            song_ids: List[int] = []
+            seen_ids: set[int] = set()
+
+            if task._uploaded_refs:
+                msg_ids = [mid for _cid, mid in task._uploaded_refs]
+                rows = (
+                    await session.execute(
+                        select(Song.id, Song.telegram_chat_id, Song.telegram_message_id).where(
+                            Song.telegram_message_id.in_(msg_ids)
+                        )
+                    )
+                ).all()
+                by_ref = {(cid, mid): sid for sid, cid, mid in rows}
+                for ref in task._uploaded_refs:
+                    sid = by_ref.get(ref)
+                    if sid is not None and sid not in seen_ids:
+                        song_ids.append(sid)
+                        seen_ids.add(sid)
+
+            for sid in task._existing_song_ids:
+                if sid not in seen_ids:
+                    song_ids.append(sid)
+                    seen_ids.add(sid)
+
+            if not song_ids:
+                return
+
+            playlist_name = info.name.strip()[:200]
+            playlist = await session.scalar(
+                select(Playlist).where(
+                    Playlist.auto_key.is_(None),
+                    func.lower(Playlist.name) == playlist_name.lower(),
+                )
+            )
+            if playlist is None:
+                playlist = Playlist(
+                    name=playlist_name,
+                    description=(info.description or "Imported from Spotify")[:1000],
+                )
+                session.add(playlist)
+                await session.flush()
+
+            if cover_result is not None:
+                cover_bytes, ext = cover_result
+                covers_dir = self.settings.artwork_dir_path / "playlists"
+                covers_dir.mkdir(parents=True, exist_ok=True)
+                cover_name = f"playlist_{playlist.id}{ext}"
+                cover_path = covers_dir / cover_name
+                try:
+                    cover_path.write_bytes(cover_bytes)
+                    playlist.cover_image_filename = cover_name
+                except OSError as exc:
+                    logger.warning("Could not write playlist cover %s: %s", cover_path, exc)
+
+            existing_items = set(
+                (
+                    await session.execute(
+                        select(PlaylistItem.song_id).where(PlaylistItem.playlist_id == playlist.id)
+                    )
+                ).scalars().all()
+            )
+            max_pos = await session.scalar(
+                select(func.coalesce(func.max(PlaylistItem.position), -1)).where(
+                    PlaylistItem.playlist_id == playlist.id
+                )
+            )
+            pos = int(max_pos) + 1
+            for sid in song_ids:
+                if sid not in existing_items:
+                    session.add(
+                        PlaylistItem(
+                            playlist_id=playlist.id,
+                            song_id=sid,
+                            position=pos,
+                        )
+                    )
+                    existing_items.add(sid)
+                    pos += 1
+
+            playlist.updated_at = utc_now()
+            await session.commit()
+            task.created_playlist_name = playlist.name
+            task.created_playlist_count = len(existing_items)
+
     async def _send_completion_notice(self, task: DownloadTask) -> None:
         if self._notify_cb is None:
             return
         if task.status == "completed":
+            pl_line = (
+                f"\nPlaylist: **{task.created_playlist_name}** ({task.created_playlist_count} tracks)"
+                if task.created_playlist_name
+                else ""
+            )
             msg = (
                 f"✅ **Completed:** `{task.title}` (`{task.gid}`)\n"
                 f"Uploaded: **{task.uploaded_tracks}** | "
                 f"Skipped duplicates: **{task.skipped_duplicates}** | "
                 f"Failed: **{task.failed_tracks}**"
+                f"{pl_line}"
             )
         elif task.status == "cancelled":
             msg = (

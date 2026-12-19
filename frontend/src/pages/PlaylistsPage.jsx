@@ -1,5 +1,5 @@
 import { Copy, Disc3, Heart, ListMusic, Plus, Trash2 } from "lucide-react";
-import { ArtworkImage } from "../components/ArtworkImage";
+import { PlaylistArtwork } from "../components/ArtworkImage";
 import { EmptyState } from "../components/EmptyState";
 import { selectComposerPlaylists } from "../utils/playerLogic";
 
@@ -24,16 +24,11 @@ function PlaylistCardsGrid({
               className="media-card-art-wrap"
               style={{ display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 10 }}
             >
-              {pl.cover_song_id ? (
-                <ArtworkImage
-                  song={{ id: pl.cover_song_id, title: pl.name, has_artwork: true }}
-                  size={140}
-                />
-              ) : isComposerGroup ? (
-                <Disc3 size={42} color="var(--text-secondary)" />
-              ) : (
-                <ListMusic size={42} color="var(--text-secondary)" />
-              )}
+              <PlaylistArtwork
+                playlist={pl}
+                size={140}
+                fallbackIcon={isComposerGroup ? Disc3 : ListMusic}
+              />
             </div>
             <div className="media-card-title">{pl.name}</div>
             <div className="media-card-subtitle">{pl.song_count} tracks</div>

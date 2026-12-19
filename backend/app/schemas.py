@@ -101,6 +101,7 @@ class PlaylistOut(BaseModel):
     is_favorite: bool = False
     song_count: int = 0
     cover_song_id: Optional[int] = None
+    has_cover_image: bool = False
     last_played_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime

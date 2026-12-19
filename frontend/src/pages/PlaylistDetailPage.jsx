@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Copy, Edit2, Heart, Play, Shuffle, Trash2 } from "lucide-react";
 import { api } from "../api/client";
+import { PlaylistArtwork } from "../components/ArtworkImage";
 import { EmptyState } from "../components/EmptyState";
 import { CreatePlaylistModal } from "../components/PlaylistModal";
 import { SongTable } from "../components/SongTable";
@@ -78,12 +79,19 @@ export function PlaylistDetailPage({
   return (
     <div>
       <div className="page-header">
-        <div>
-          <h1 className="page-title">{playlist.name}</h1>
-          <p className="page-subtitle">
-            {playlist.description ? `${playlist.description} · ` : ""}
-            {playlist.songs.length} tracks
-          </p>
+        <div style={{ display: "flex", alignItems: "center", gap: 16, minWidth: 0 }}>
+          {(playlist.has_cover_image || playlist.cover_song_id) && (
+            <div style={{ width: 84, height: 84, flexShrink: 0, borderRadius: 10, overflow: "hidden" }}>
+              <PlaylistArtwork playlist={playlist} size={84} />
+            </div>
+          )}
+          <div style={{ minWidth: 0 }}>
+            <h1 className="page-title">{playlist.name}</h1>
+            <p className="page-subtitle">
+              {playlist.description ? `${playlist.description} · ` : ""}
+              {playlist.songs.length} tracks
+            </p>
+          </div>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import sys
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
+
+import httpx
 
 from app.config import Settings
 from app.services.downloader.cookies import append_cookie_hint, prepare_cookies_copy
@@ -22,6 +25,21 @@ _SPOTIFY_URL_RE = re.compile(
     r"^(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?(?:track|album|playlist|artist)/[A-Za-z0-9]+|spotify:(?:track|album|playlist|artist):[A-Za-z0-9]+)",
     re.IGNORECASE,
 )
+_SPOTIFY_PLAYLIST_RE = re.compile(
+    r"^(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?playlist/([A-Za-z0-9]+)|spotify:playlist:([A-Za-z0-9]+))",
+    re.IGNORECASE,
+)
+_MAX_COVER_BYTES = 5 * 1024 * 1024  # 5 MiB
+
+
+@dataclass
+class SpotifyPlaylistInfo:
+    """Public Spotify playlist metadata fetched via Spotify oEmbed."""
+
+    playlist_id: str
+    name: str
+    cover_url: Optional[str] = None
+    description: str = ""
 
 
 class SpotDLError(RuntimeError):
@@ -31,6 +49,100 @@ class SpotDLError(RuntimeError):
 def is_spotify_url(text: str) -> bool:
     """Return True if text is a Spotify track/album/playlist/artist URL or URI."""
     return bool(_SPOTIFY_URL_RE.match(text.strip()))
+
+
+def extract_spotify_playlist_id(text: str) -> Optional[str]:
+    """Extract the playlist ID from a Spotify playlist URL or URI, if applicable."""
+    match = _SPOTIFY_PLAYLIST_RE.match(text.strip())
+    if not match:
+        return None
+    return match.group(1) or match.group(2)
+
+
+def is_spotify_playlist_url(text: str) -> bool:
+    """Return True if text points to a Spotify playlist."""
+    return extract_spotify_playlist_id(text) is not None
+
+
+async def fetch_spotify_playlist_info(
+    url: str,
+    *,
+    transport: Optional[httpx.AsyncBaseTransport] = None,
+) -> Optional[SpotifyPlaylistInfo]:
+    """Fetch public Spotify playlist name and cover URL using Spotify's oEmbed endpoint."""
+    playlist_id = extract_spotify_playlist_id(url)
+    if not playlist_id:
+        return None
+
+    canonical_url = f"https://open.spotify.com/playlist/{playlist_id}"
+    try:
+        async with httpx.AsyncClient(
+            timeout=10.0,
+            follow_redirects=True,
+            transport=transport,
+        ) as client:
+            resp = await client.get(
+                "https://open.spotify.com/oembed",
+                params={"url": canonical_url},
+            )
+            if resp.status_code != 200:
+                logger.warning("Spotify oEmbed returned HTTP %s for playlist %s", resp.status_code, playlist_id)
+                return None
+            data = resp.json()
+    except Exception as exc:
+        logger.warning("Failed to fetch Spotify playlist metadata for %s: %s", playlist_id, exc)
+        return None
+
+    title = str(data.get("title") or "").strip()
+    if not title:
+        return None
+    cover_url = str(data.get("thumbnail_url") or "").strip() or None
+    return SpotifyPlaylistInfo(
+        playlist_id=playlist_id,
+        name=title,
+        cover_url=cover_url,
+        description="Imported from Spotify",
+    )
+
+
+def _detect_image_ext(data: bytes) -> Optional[str]:
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+async def download_cover_image(
+    cover_url: str,
+    *,
+    transport: Optional[httpx.AsyncBaseTransport] = None,
+) -> Optional[Tuple[bytes, str]]:
+    """Download a cover image and return (bytes, extension) after magic-byte validation."""
+    if not cover_url.startswith(("http://", "https://")):
+        return None
+    try:
+        async with httpx.AsyncClient(
+            timeout=15.0,
+            follow_redirects=True,
+            transport=transport,
+        ) as client:
+            resp = await client.get(cover_url)
+            if resp.status_code != 200:
+                return None
+            data = resp.content
+    except Exception as exc:
+        logger.warning("Failed to download playlist cover from %s: %s", cover_url, exc)
+        return None
+
+    if not data or len(data) > _MAX_COVER_BYTES:
+        return None
+    ext = _detect_image_ext(data)
+    if ext is None:
+        return None
+    return data, ext
 
 
 def collect_audio_files(directory: Path) -> List[Path]:

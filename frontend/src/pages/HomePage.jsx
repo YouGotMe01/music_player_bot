@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Disc3, Heart, ListMusic, Play, RefreshCw } from "lucide-react";
 import { api } from "../api/client";
-import { ArtworkImage } from "../components/ArtworkImage";
+import { ArtworkImage, PlaylistArtwork } from "../components/ArtworkImage";
 import { EmptyState } from "../components/EmptyState";
 import { FavoriteComposersModal } from "../components/PlaylistModal";
 import { SongTable } from "../components/SongTable";
@@ -21,16 +21,7 @@ function QuickPlaylistTile({
     <div className={`playlist-quick-card ${playlist.is_favorite && showFavoriteControl ? "favorite" : ""}`}>
       <button type="button" className="playlist-quick-main" onClick={onOpen}>
         <div className="playlist-quick-art">
-          {playlist.cover_song_id ? (
-            <ArtworkImage
-              song={{ id: playlist.cover_song_id, title: playlist.name, has_artwork: true }}
-              size={48}
-            />
-          ) : (
-            <div className="artwork-box" aria-hidden="true">
-              <FallbackIcon size={18} />
-            </div>
-          )}
+          <PlaylistArtwork playlist={playlist} size={48} fallbackIcon={FallbackIcon} />
         </div>
         <div className="playlist-quick-meta">
           <span className="playlist-quick-title">{playlist.name}</span>

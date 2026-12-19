@@ -1,11 +1,16 @@
 """Playlist CRUD, song membership, reordering, and duplication endpoints."""
 
+from contextlib import suppress
+from pathlib import Path
+import shutil
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import Settings, get_settings
 from app.models import Playlist, PlaylistItem, Song, utc_now
 from app.routers.deps import get_db, get_favorite_song_ids, song_to_out
 from app.schemas import (
@@ -51,6 +56,16 @@ async def _get_playlist_stats_map(
     return counts, covers
 
 
+def _resolve_playlist_cover_path(settings: Settings, filename: Optional[str]) -> Optional[Path]:
+    if not filename:
+        return None
+    covers_dir = (settings.artwork_dir_path / "playlists").resolve()
+    candidate = (covers_dir / Path(filename).name).resolve()
+    if not str(candidate).startswith(str(covers_dir)):
+        return None
+    return candidate
+
+
 def _playlist_to_out(
     playlist: Playlist, song_count: int = 0, cover_song_id: Optional[int] = None
 ) -> PlaylistOut:
@@ -62,6 +77,7 @@ def _playlist_to_out(
         is_favorite=bool(playlist.is_favorite),
         song_count=song_count,
         cover_song_id=cover_song_id,
+        has_cover_image=bool(playlist.cover_image_filename),
         last_played_at=playlist.last_played_at,
         created_at=playlist.created_at,
         updated_at=playlist.updated_at,
@@ -124,10 +140,30 @@ async def get_playlist(playlist_id: int, session: AsyncSession = Depends(get_db)
         is_favorite=bool(playlist.is_favorite),
         song_count=len(rows),
         cover_song_id=cover_song_id,
+        has_cover_image=bool(playlist.cover_image_filename),
         last_played_at=playlist.last_played_at,
         created_at=playlist.created_at,
         updated_at=playlist.updated_at,
         songs=[song_to_out(s, fav_ids) for s in rows],
+    )
+
+
+@router.get("/{playlist_id}/cover")
+async def get_playlist_cover(
+    playlist_id: int,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    """Serve a playlist's custom cover image (e.g. imported from Spotify)."""
+    playlist = await session.get(Playlist, playlist_id)
+    if playlist is None or not playlist.cover_image_filename:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Playlist cover not found")
+    cover_path = _resolve_playlist_cover_path(settings, playlist.cover_image_filename)
+    if cover_path is None or not cover_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Playlist cover not found")
+    return FileResponse(
+        cover_path,
+        headers={"Cache-Control": "private, max-age=86400"},
     )
 
 
@@ -191,12 +227,20 @@ async def update_playlist(
 
 
 @router.delete("/{playlist_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_playlist(playlist_id: int, session: AsyncSession = Depends(get_db)):
+async def delete_playlist(
+    playlist_id: int,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
     playlist = await session.get(Playlist, playlist_id)
     if playlist is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Playlist not found")
+    cover_path = _resolve_playlist_cover_path(settings, playlist.cover_image_filename)
     await session.delete(playlist)
     await session.commit()
+    if cover_path is not None:
+        with suppress(OSError):
+            cover_path.unlink(missing_ok=True)
 
 
 @router.post("/{playlist_id}/songs", response_model=PlaylistDetailOut)
@@ -308,7 +352,11 @@ async def reorder_playlist(
 
 
 @router.post("/{playlist_id}/duplicate", response_model=PlaylistOut, status_code=status.HTTP_201_CREATED)
-async def duplicate_playlist(playlist_id: int, session: AsyncSession = Depends(get_db)):
+async def duplicate_playlist(
+    playlist_id: int,
+    session: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
     source = await session.get(Playlist, playlist_id)
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Playlist not found")
@@ -319,6 +367,14 @@ async def duplicate_playlist(playlist_id: int, session: AsyncSession = Depends(g
     )
     session.add(copy)
     await session.flush()
+
+    src_cover = _resolve_playlist_cover_path(settings, source.cover_image_filename)
+    if src_cover is not None and src_cover.is_file():
+        dst_name = f"playlist_{copy.id}{src_cover.suffix.lower() or '.jpg'}"
+        dst_cover = src_cover.parent / dst_name
+        with suppress(OSError):
+            shutil.copy2(src_cover, dst_cover)
+            copy.cover_image_filename = dst_name
 
     source_items = (
         await session.execute(
