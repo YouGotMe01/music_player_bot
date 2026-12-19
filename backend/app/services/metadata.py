@@ -148,9 +148,17 @@ def parse_filename_metadata(filename: Optional[str]) -> tuple[Optional[str], Opt
     return cleaned, None, None
 
 
+def _safe_tag_get(tags, key: str):
+    """Fetch a tag value safely across formats (e.g. Vorbis rejects non-ASCII keys with ValueError)."""
+    try:
+        return tags.get(key)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def _first_tag(tags, keys: tuple[str, ...]) -> Optional[str]:
     for key in keys:
-        val = tags.get(key)
+        val = _safe_tag_get(tags, key)
         if not val:
             continue
         if isinstance(val, (list, tuple)):
@@ -186,8 +194,8 @@ def _extract_composer_from_raw(raw_audio) -> Optional[str]:
     if not tags:
         return None
 
-    for key in ("TCOM", "\xa9wrt", "TPE2", "aART"):
-        val = tags.get(key)
+    for key in ("TCOM", "\xa9wrt", "TPE2", "aART", "composer", "albumartist"):
+        val = _safe_tag_get(tags, key)
         if val is None:
             continue
         raw_text = getattr(val, "text", val)
@@ -200,10 +208,13 @@ def _extract_composer_from_raw(raw_audio) -> Optional[str]:
     if hasattr(tags, "keys"):
         for k in tags.keys():
             kl = str(k).lower()
-            if kl.startswith("txxx:") and any(
-                hint in kl for hint in ("composer", "music director", "music_director", "music:")
-            ):
-                frame = tags.get(k)
+            if (
+                kl.startswith("txxx:")
+                and any(
+                    hint in kl for hint in ("composer", "music director", "music_director", "music:")
+                )
+            ) or kl in ("composer", "music director", "music_director"):
+                frame = _safe_tag_get(tags, k)
                 raw_text = getattr(frame, "text", frame)
                 if isinstance(raw_text, (list, tuple)):
                     raw_text = raw_text[0] if raw_text else None
@@ -259,7 +270,7 @@ def _extract_artwork_from_mutagen(audio_file) -> tuple[Optional[bytes], Optional
             return bytes(apic.data), getattr(apic, "mime", "image/jpeg")
 
     # MP4 / M4A covr atom
-    covr = tags.get("covr")
+    covr = _safe_tag_get(tags, "covr")
     if covr:
         cover = covr[0]
         data = bytes(cover)

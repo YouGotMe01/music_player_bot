@@ -121,3 +121,18 @@ def test_metadata_falls_back_gracefully_on_corrupt_or_incomplete_file(tmp_path: 
     assert meta.artist == "Fallback Artist"
     assert meta.duration == 123
     assert guess_mime_type("track.opus") == "audio/opus"
+
+
+def test_extract_composer_from_vorbis_does_not_raise_value_error():
+    from types import SimpleNamespace
+    from mutagen._vorbis import VCommentDict
+    from app.services.metadata import _extract_composer_from_raw
+
+    # VorbisComment raises ValueError on non-ASCII keys like "\xa9wrt"
+    empty_vorbis = VCommentDict()
+    empty_vorbis["TITLE"] = ["Never Gonna Give You Up"]
+    assert _extract_composer_from_raw(SimpleNamespace(tags=empty_vorbis)) is None
+
+    with_composer = VCommentDict()
+    with_composer["COMPOSER"] = ["Stock Aitken Waterman"]
+    assert _extract_composer_from_raw(SimpleNamespace(tags=with_composer)) == "Stock Aitken Waterman"
