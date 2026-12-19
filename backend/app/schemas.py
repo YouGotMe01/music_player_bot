@@ -191,7 +191,7 @@ class SystemStatusOut(BaseModel):
 
 
 class DownloadTaskCreateRequest(BaseModel):
-    source: Literal["auto", "spotify", "masstamilan"] = "auto"
+    source: Literal["auto", "spotify", "masstamilan", "web"] = "auto"
     query_or_url: str = Field(min_length=1, max_length=1000)
     quality: Literal["auto", "flac", "320", "128", "zip"] = "auto"
     force: bool = False

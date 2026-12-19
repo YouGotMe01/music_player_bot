@@ -37,6 +37,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 COPY --from=python-builder /opt/venv /opt/venv
 COPY --from=python-builder /opt/spotdl-venv /opt/spotdl-venv
 COPY backend/app /app/backend/app

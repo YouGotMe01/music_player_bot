@@ -16,6 +16,7 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+backend/.spotdl-venv/
 .pytest_cache/
 
 # Node & Vite & Playwright

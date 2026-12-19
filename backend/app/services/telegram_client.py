@@ -415,9 +415,10 @@ class PyroforkTelegramClient:
         try:
             await client.set_bot_commands(
                 [
-                    BotCommand("dl", "Download from Spotify or Masstamilan"),
+                    BotCommand("dl", "Download from Spotify, YouTube Music, or Masstamilan"),
                     BotCommand("spotify", "Download track/album/playlist from Spotify"),
-                    BotCommand("mass", "Search or download from Masstamilan.dev"),
+                    BotCommand("mass", "Search Tamil/Web albums (Masstamilan + YTM fallback)"),
+                    BotCommand("ytm", "Search or download from YouTube Music"),
                     BotCommand("search", "Search songs/albums interactively"),
                     BotCommand("status", "Show live download & upload status"),
                     BotCommand("cancel", "Cancel a running task by ID"),

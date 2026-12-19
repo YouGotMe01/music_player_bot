@@ -26,6 +26,7 @@ from app.services.downloader.masstamilan import (
     safe_extract_zip,
 )
 from app.services.downloader.spotify_downloader import SpotDLRunner
+from app.services.downloader.web_downloader import WebMusicDownloader
 from app.services.indexer import ChannelIndexer
 from app.services.metadata import extract_embedded_metadata, resolve_metadata
 from app.services.telegram_client import TelegramProvider
@@ -173,6 +174,7 @@ class DownloadManager:
         *,
         masstamilan: Optional[MasstamilanScraper] = None,
         spotdl: Optional[SpotDLRunner] = None,
+        web_downloader: Optional[WebMusicDownloader] = None,
     ) -> None:
         self.settings = settings
         self.session_factory = session_factory
@@ -180,6 +182,7 @@ class DownloadManager:
         self.indexer = indexer
         self.masstamilan = masstamilan or MasstamilanScraper(base_url=settings.masstamilan_base_url)
         self.spotdl = spotdl or SpotDLRunner(settings)
+        self.web_downloader = web_downloader or WebMusicDownloader(settings)
 
         self._dl_sem = asyncio.Semaphore(settings.download_concurrency)
         self._ul_sem = asyncio.Semaphore(settings.upload_concurrency)
@@ -326,7 +329,11 @@ class DownloadManager:
         lines = [f"⚡ **Active Tasks** ({running_cnt} running, {queued_cnt} queued)\n"]
 
         for idx, task in enumerate(active[:8], start=1):
-            src_label = "Spotify" if task.source == "spotify" else "Masstamilan"
+            src_label = {
+                "spotify": "Spotify",
+                "masstamilan": "Masstamilan",
+                "web": "YouTube Music",
+            }.get(task.source, task.source.title())
             track_info = f" ({task.current_track_idx}/{task.total_tracks})" if task.total_tracks else ""
             current = f" • `{task.current_track_name}`" if task.current_track_name else ""
 
@@ -440,6 +447,8 @@ class DownloadManager:
 
                 if task.source == "masstamilan":
                     await self._execute_masstamilan(task, staging_dir)
+                elif task.source == "web":
+                    await self._execute_web(task, staging_dir)
                 else:
                     await self._execute_spotify(task, staging_dir)
 
@@ -560,6 +569,33 @@ class DownloadManager:
                 continue
 
             await self._check_and_upload_file(task, file_path)
+
+    async def _execute_web(self, task: DownloadTask, staging_dir: Path) -> None:
+        task.stage = "Downloading (YouTube Music)"
+
+        def on_line(line: str) -> None:
+            if "[download]" in line or "[ExtractAudio]" in line:
+                task.current_track_name = line[:70]
+
+        def on_proc(proc: Optional[asyncio.subprocess.Process]) -> None:
+            task.active_process = proc
+
+        files = await self.web_downloader.download(
+            task.query_or_url,
+            staging_dir,
+            quality=task.quality,
+            on_line=on_line,
+            on_process=on_proc,
+            cancel_event=task.cancel_event,
+        )
+        task.total_tracks = len(files)
+
+        for idx, audio_path in enumerate(files, start=1):
+            if task.cancel_event.is_set():
+                raise asyncio.CancelledError()
+            task.current_track_idx = idx
+            task.current_track_name = audio_path.name
+            await self._check_and_upload_file(task, audio_path)
 
     async def _execute_spotify(self, task: DownloadTask, staging_dir: Path) -> None:
         task.stage = "Downloading (spotDL)"

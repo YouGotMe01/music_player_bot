@@ -12,6 +12,7 @@ from app.security import require_current_user
 from app.services.downloader.download_manager import DownloadManager, DownloadTask
 from app.services.downloader.masstamilan import is_masstamilan_url
 from app.services.downloader.spotify_downloader import is_spotify_url
+from app.services.downloader.web_downloader import is_youtube_url
 
 router = APIRouter(
     prefix="/api/downloader",
@@ -94,6 +95,8 @@ async def create_task(
     if source == "auto":
         if is_masstamilan_url(raw):
             source = "masstamilan"
+        elif is_youtube_url(raw):
+            source = "web"
         elif is_spotify_url(raw):
             source = "spotify"
         else:

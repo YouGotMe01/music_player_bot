@@ -12,11 +12,17 @@ from app.config import Settings
 from app.models import DownloadJob, Song
 from app.services.downloader.bot_handlers import (
     _build_album_quality_reply,
+    _build_web_quality_reply,
     parse_command_args,
 )
 from app.services.downloader.download_manager import DownloadManager
 from app.services.downloader.masstamilan import MassAlbum, MassTrack
 from app.services.downloader.spotify_downloader import SpotDLRunner
+from app.services.downloader.web_downloader import (
+    WebMusicDownloader,
+    extract_masstamilan_query,
+    is_youtube_url,
+)
 from app.services.indexer import ChannelIndexer
 from tests.conftest import MockChannel, MockTelegramProvider, make_mp3_bytes
 
@@ -108,6 +114,65 @@ def test_spotdl_command_and_callback_data_limits(test_settings: Settings):
     for row in markup.inline_keyboard:
         for btn in row:
             assert len(btn.callback_data.encode("utf-8")) <= 64
+
+    _wtext, wmarkup = _build_web_quality_reply("Leo", "Anirudh", "2023", 8, "deadbeef")
+    for row in wmarkup.inline_keyboard:
+        for btn in row:
+            assert len(btn.callback_data.encode("utf-8")) <= 64
+
+    assert is_youtube_url("https://music.youtube.com/watch?v=abc")
+    assert is_youtube_url("https://youtu.be/abc")
+    assert not is_youtube_url("https://open.spotify.com/track/abc")
+    assert extract_masstamilan_query("https://www.masstamilan.dev/leo-2023-songs") == "leo 2023"
+
+    auth_settings = Settings(
+        spotify_client_id="cid",
+        spotify_client_secret="csec",
+    )
+    auth_cmd = SpotDLRunner(auth_settings).build_command("https://open.spotify.com/track/abc", "320")
+    assert "--use-official-api" in auth_cmd
+    assert "--print-errors" in auth_cmd
+
+    web_dl = WebMusicDownloader(test_settings)
+    yt_cmd = web_dl.build_command("https://music.youtube.com/watch?v=123", Path("."), "flac")
+    assert "--audio-format" in yt_cmd
+    assert "flac" in yt_cmd
+
+
+async def test_web_pipeline_uploads_to_channel(
+    test_settings: Settings, db_session_factory, tmp_path: Path
+):
+    tg = MockTelegramProvider()
+    ch = MockChannel(chat_id=-1001001, title="Music Dump")
+    tg.add_channel(ch)
+
+    song_bytes = make_mp3_bytes(
+        title="Naa Ready",
+        artist="Anirudh Ravichander",
+        album="Leo",
+        tmp_dir=tmp_path,
+    )
+    fake_web = _FakeSpotDLRunner({"Anirudh - Naa Ready.mp3": song_bytes})
+    indexer = ChannelIndexer(test_settings, db_session_factory, tg)
+    mgr = DownloadManager(
+        test_settings,
+        db_session_factory,
+        tg,
+        indexer,
+        web_downloader=fake_web,  # type: ignore[arg-type]
+    )
+    task = await mgr.enqueue(
+        user_id=101,
+        chat_id=101,
+        source="web",
+        query_or_url="https://music.youtube.com/watch?v=123",
+        title="Naa Ready",
+    )
+    assert task.async_task is not None
+    await task.async_task
+    assert task.status == "completed"
+    assert task.uploaded_tracks == 1
+    assert ch.payloads[1] == song_bytes
 
 
 async def test_masstamilan_pipeline_uploads_preserves_bytes_and_skips_duplicates(

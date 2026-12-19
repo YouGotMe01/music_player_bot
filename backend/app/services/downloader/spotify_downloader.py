@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
+import os
 from pathlib import Path
 import re
 import shutil
 import sys
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from app.config import Settings
 from app.services.metadata import SUPPORTED_AUDIO_EXTENSIONS
@@ -43,6 +44,30 @@ def collect_audio_files(directory: Path) -> List[Path]:
     return sorted(files, key=lambda p: p.name.lower())
 
 
+def build_subprocess_env() -> Dict[str, str]:
+    """Return environment with ~/.spotdl prepended to PATH so ffmpeg/deno are always found."""
+    env = os.environ.copy()
+    spotdl_home = Path.home() / ".spotdl"
+    if spotdl_home.exists():
+        cur_path = env.get("PATH", "")
+        env["PATH"] = f"{spotdl_home}{os.pathsep}{cur_path}" if cur_path else str(spotdl_home)
+    return env
+
+
+def resolve_isolated_python() -> Optional[Path]:
+    """Locate isolated .spotdl-venv / /opt/spotdl-venv Python interpreter if present."""
+    backend_root = Path(__file__).resolve().parents[3]
+    candidates = [
+        Path("/opt/spotdl-venv/bin/python"),
+        backend_root / ".spotdl-venv" / "Scripts" / "python.exe",
+        backend_root / ".spotdl-venv" / "bin" / "python",
+    ]
+    for py_bin in candidates:
+        if py_bin.exists():
+            return py_bin
+    return None
+
+
 class SpotDLRunner:
     """Runs spotDL in a subprocess with live log streaming and clean cancellation."""
 
@@ -52,15 +77,9 @@ class SpotDLRunner:
     @staticmethod
     def resolve_spotdl_prefix() -> List[str]:
         """Locate spotDL executable or isolated Python venv, falling back to current interpreter."""
-        backend_root = Path(__file__).resolve().parents[3]
-        candidates = [
-            Path("/opt/spotdl-venv/bin/python"),
-            backend_root / ".spotdl-venv" / "Scripts" / "python.exe",
-            backend_root / ".spotdl-venv" / "bin" / "python",
-        ]
-        for py_bin in candidates:
-            if py_bin.exists():
-                return [str(py_bin), "-m", "spotdl"]
+        py_bin = resolve_isolated_python()
+        if py_bin is not None:
+            return [str(py_bin), "-m", "spotdl"]
         which_spotdl = shutil.which("spotdl")
         if which_spotdl:
             return [which_spotdl]
@@ -75,9 +94,14 @@ class SpotDLRunner:
             query_or_url.strip(),
             "--format",
             fmt,
+            "--audio",
+            "youtube-music",
+            "youtube",
+            "soundcloud",
             "--output",
             "{artists} - {title}.{output-ext}",
             "--simple-tui",
+            "--print-errors",
         ]
         if fmt == "mp3":
             bitrate = "128k" if audio_format == "128" else "320k"
@@ -85,6 +109,7 @@ class SpotDLRunner:
         if self.settings.spotify_client_id.strip() and self.settings.spotify_client_secret.strip():
             cmd.extend(
                 [
+                    "--use-official-api",
                     "--client-id",
                     self.settings.spotify_client_id.strip(),
                     "--client-secret",
@@ -154,6 +179,7 @@ class SpotDLRunner:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=str(staging_dir),
+            env=build_subprocess_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
@@ -161,6 +187,7 @@ class SpotDLRunner:
             on_process(proc)
 
         recent_lines: List[str] = []
+        error_lines: List[str] = []
         try:
             assert proc.stdout is not None
             while True:
@@ -180,8 +207,15 @@ class SpotDLRunner:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if line:
                     recent_lines.append(line)
-                    if len(recent_lines) > 25:
+                    if len(recent_lines) > 30:
                         recent_lines.pop(0)
+                    if any(
+                        marker in line
+                        for marker in ("Error:", "ERROR", "AudioProviderError", "FFmpegError", "SpotifyError")
+                    ):
+                        error_lines.append(line)
+                        if len(error_lines) > 5:
+                            error_lines.pop(0)
                     if on_line:
                         on_line(line)
 
@@ -195,10 +229,13 @@ class SpotDLRunner:
 
         files = collect_audio_files(staging_dir)
         if returncode != 0 and not files:
-            tail = "\n".join(recent_lines[-5:]) if recent_lines else f"exit code {returncode}"
+            tail = "\n".join(error_lines or recent_lines[-5:]) if (error_lines or recent_lines) else f"exit code {returncode}"
             raise SpotDLError(f"spotDL failed ({returncode}): {tail}")
         if not files:
-            raise SpotDLError("spotDL completed without producing any audio files.")
+            reason = "\n".join(error_lines or recent_lines[-5:])
+            raise SpotDLError(
+                f"spotDL completed without producing any audio files.{f' Details: {reason}' if reason else ''}"
+            )
         return files
 
     @staticmethod

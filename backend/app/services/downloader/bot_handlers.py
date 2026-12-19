@@ -11,8 +11,19 @@ import uuid
 
 from app.config import Settings
 from app.services.downloader.download_manager import DownloadManager, DownloadTask
-from app.services.downloader.masstamilan import MassAlbum, MassSearchResult, is_masstamilan_url
+from app.services.downloader.masstamilan import (
+    MassAlbum,
+    MassSearchResult,
+    MasstamilanBlockedError,
+    is_masstamilan_url,
+)
 from app.services.downloader.spotify_downloader import is_spotify_url
+from app.services.downloader.web_downloader import (
+    WebAlbum,
+    WebSearchResult,
+    extract_masstamilan_query,
+    is_youtube_url,
+)
 from app.services.telegram_client import TelegramProvider
 
 logger = logging.getLogger(__name__)
@@ -111,7 +122,11 @@ def _is_authorized(settings: Settings, user_id: Optional[int]) -> bool:
 def _format_queued_reply(task: DownloadTask) -> tuple[str, object]:
     from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-    src_label = "Spotify" if task.source == "spotify" else "Masstamilan"
+    src_label = {
+        "spotify": "Spotify",
+        "masstamilan": "Masstamilan",
+        "web": "YouTube Music",
+    }.get(task.source, task.source.title())
     text = (
         f"📥 **Task Queued** [{src_label}]\n"
         f"**Title:** `{task.title}`\n"
@@ -165,6 +180,37 @@ def _build_album_quality_reply(
     return "\n".join(details), InlineKeyboardMarkup(buttons)
 
 
+def _build_web_quality_reply(
+    title: str,
+    artist: str,
+    year: Optional[str],
+    track_count: Optional[int],
+    token: str,
+) -> tuple[str, object]:
+    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    details = [f"🌐 **{title}** [YouTube Music]"]
+    if artist:
+        details.append(f"🎤 **Artist:** {artist}")
+    if year:
+        details.append(f"📅 **Year:** {year}")
+    if track_count:
+        details.append(f"🎧 **Tracks:** {track_count}")
+    details.append("\nSelect download format (metadata & cover art embedded):")
+
+    markup = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("FLAC (Best)", callback_data=f"web:q:{token}:flac"),
+                InlineKeyboardButton("320kbps MP3", callback_data=f"web:q:{token}:320"),
+                InlineKeyboardButton("128kbps MP3", callback_data=f"web:q:{token}:128"),
+            ],
+            [InlineKeyboardButton("❌ Close", callback_data="src:close")],
+        ]
+    )
+    return "\n".join(details), markup
+
+
 def register_downloader_handlers(
     telegram: TelegramProvider,
     manager: DownloadManager,
@@ -201,10 +247,11 @@ def register_downloader_handlers(
             await msg.reply_text(
                 "🎧 **Isaimini Music Downloader Bot (WZML-X Style)**\n\n"
                 "**Commands:**\n"
-                "• `/dl <url_or_query>` — Auto-detect Spotify/Masstamilan or pick source\n"
+                "• `/dl <url_or_query>` — Auto-detect Spotify/YouTube/Masstamilan or pick source\n"
                 "• `/spotify <url_or_query>` — Download Spotify track/album/playlist via spotDL\n"
-                "• `/mass <url_or_query>` — Search or download from Masstamilan.dev\n"
-                "• `/search <query>` — Search Masstamilan albums interactively\n"
+                "• `/mass <url_or_query>` — Search Tamil/Web albums (Masstamilan + YouTube Music fallback)\n"
+                "• `/ytm <url_or_query>` — Search or download directly from YouTube Music\n"
+                "• `/search <query>` — Search albums & songs interactively\n"
                 "• `/status` — Live auto-updating progress board\n"
                 "• `/cancel [gid]` — Cancel an active task (or reply to status)\n"
                 "• `/cancelall` — Cancel all queued/running tasks\n"
@@ -216,11 +263,116 @@ def register_downloader_handlers(
                 disable_web_page_preview=True,
             )
 
+        async def _show_web_search(status_msg, uid: int, query: str, quality: str, force: bool, header_prefix: str = "") -> None:
+            try:
+                web_results: List[WebSearchResult] = await manager.web_downloader.search(query, limit=8)
+            except Exception as exc:
+                await status_msg.edit_text(f"{header_prefix}❌ Web / YouTube Music search failed:\n`{exc}`")
+                return
+
+            if not web_results:
+                await status_msg.edit_text(f"{header_prefix}No web results found for `{query}`.")
+                return
+
+            token = store.put(
+                _CachedInteraction(
+                    kind="web_search",
+                    payload=web_results,
+                    user_id=uid,
+                    quality=quality,
+                    force=force,
+                )
+            )
+            rows = []
+            for idx, item in enumerate(web_results):
+                icon = "💿" if item.kind == "album" else "🎵"
+                label = f"{icon} {idx + 1}. {item.title}"
+                if item.subtitle:
+                    label = f"{label} ({item.subtitle})"
+                rows.append(
+                    [InlineKeyboardButton(label[:60], callback_data=f"web:pick:{token}:{idx}")]
+                )
+            rows.append([InlineKeyboardButton("❌ Close", callback_data="src:close")])
+            await status_msg.edit_text(
+                f"{header_prefix}🌐 **YouTube Music results for** `{query}`:",
+                reply_markup=InlineKeyboardMarkup(rows),
+                disable_web_page_preview=True,
+            )
+
+        async def _run_mass_or_web_search(
+            status_msg,
+            uid: int,
+            query: str,
+            quality: str,
+            force: bool,
+        ) -> None:
+            try:
+                results = await manager.masstamilan.search(query, limit=8)
+            except MasstamilanBlockedError:
+                await _show_web_search(
+                    status_msg,
+                    uid,
+                    query,
+                    quality,
+                    force,
+                    header_prefix="⚠️ _Masstamilan.dev is Cloudflare-protected (HTTP 403); using YouTube Music instead._\n\n",
+                )
+                return
+            except Exception as exc:
+                await status_msg.edit_text(f"❌ Masstamilan search failed:\n`{exc}`")
+                return
+
+            if not results:
+                await _show_web_search(
+                    status_msg,
+                    uid,
+                    query,
+                    quality,
+                    force,
+                    header_prefix=f"No Masstamilan results for `{query}`; showing YouTube Music:\n\n",
+                )
+                return
+
+            token = store.put(
+                _CachedInteraction(
+                    kind="search",
+                    payload=results,
+                    user_id=uid,
+                    quality=quality,
+                    force=force,
+                )
+            )
+            rows = []
+            for idx, item in enumerate(results):
+                label = f"{idx + 1}. {item.title}"
+                if item.subtitle:
+                    label = f"{label} ({item.subtitle})"
+                rows.append(
+                    [InlineKeyboardButton(label[:60], callback_data=f"mass:pick:{token}:{idx}")]
+                )
+            rows.append([InlineKeyboardButton("❌ Close", callback_data="src:close")])
+            await status_msg.edit_text(
+                f"🎼 **Masstamilan results for** `{query}`:",
+                reply_markup=InlineKeyboardMarkup(rows),
+                disable_web_page_preview=True,
+            )
+
         async def _handle_mass_input(msg, uid: int, query_or_url: str, quality: str, force: bool) -> None:
             if is_masstamilan_url(query_or_url):
                 status_msg = await msg.reply_text("🔎 Fetching Masstamilan album details...")
                 try:
                     album = await manager.masstamilan.fetch_album(query_or_url)
+                except MasstamilanBlockedError:
+                    derived_q = extract_masstamilan_query(query_or_url)
+                    await _show_web_search(
+                        status_msg,
+                        uid,
+                        derived_q,
+                        quality,
+                        force,
+                        header_prefix="⚠️ _Masstamilan.dev is Cloudflare-protected (HTTP 403); searched YouTube Music instead._\n\n",
+                    )
+                    return
                 except Exception as exc:
                     await status_msg.edit_text(f"❌ Failed to fetch Masstamilan page:\n`{exc}`")
                     return
@@ -247,40 +399,8 @@ def register_downloader_handlers(
                 await status_msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
                 return
 
-            status_msg = await msg.reply_text(f"🔎 Searching Masstamilan for `{query_or_url}`...")
-            try:
-                results = await manager.masstamilan.search(query_or_url, limit=8)
-            except Exception as exc:
-                await status_msg.edit_text(f"❌ Masstamilan search failed:\n`{exc}`")
-                return
-
-            if not results:
-                await status_msg.edit_text(f"No Masstamilan results found for `{query_or_url}`.")
-                return
-
-            token = store.put(
-                _CachedInteraction(
-                    kind="search",
-                    payload=results,
-                    user_id=uid,
-                    quality=quality,
-                    force=force,
-                )
-            )
-            rows = []
-            for idx, item in enumerate(results):
-                label = f"{idx + 1}. {item.title}"
-                if item.subtitle:
-                    label = f"{label} ({item.subtitle})"
-                rows.append(
-                    [InlineKeyboardButton(label[:60], callback_data=f"mass:pick:{token}:{idx}")]
-                )
-            rows.append([InlineKeyboardButton("❌ Close", callback_data="src:close")])
-            await status_msg.edit_text(
-                f"🎼 **Masstamilan results for** `{query_or_url}`:",
-                reply_markup=InlineKeyboardMarkup(rows),
-                disable_web_page_preview=True,
-            )
+            status_msg = await msg.reply_text(f"🔎 Searching Tamil/Web albums for `{query_or_url}`...")
+            await _run_mass_or_web_search(status_msg, uid, query_or_url, quality, force)
 
         @client.on_message(filters.command(["dl", "leech", "l"]))
         async def _on_dl(_c, msg):
@@ -289,7 +409,7 @@ def register_downloader_handlers(
                 return
             query, quality, force = parse_command_args(msg.text)
             if not query:
-                await msg.reply_text("Usage: `/dl <spotify_or_masstamilan_url_or_query> [-q flac|320|128|zip] [-f]`")
+                await msg.reply_text("Usage: `/dl <spotify_youtube_or_masstamilan_url_or_query> [-q flac|320|128|zip] [-f]`")
                 return
 
             if is_spotify_url(query):
@@ -297,6 +417,19 @@ def register_downloader_handlers(
                     user_id=uid,
                     chat_id=msg.chat.id,
                     source="spotify",
+                    query_or_url=query,
+                    quality=quality,
+                    force=force,
+                )
+                text, markup = _format_queued_reply(task)
+                await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+                return
+
+            if is_youtube_url(query):
+                task = await manager.enqueue(
+                    user_id=uid,
+                    chat_id=msg.chat.id,
+                    source="web",
                     query_or_url=query,
                     quality=quality,
                     force=force,
@@ -321,7 +454,7 @@ def register_downloader_handlers(
             markup = InlineKeyboardMarkup(
                 [
                     [
-                        InlineKeyboardButton("🎵 Search Masstamilan", callback_data=f"src:mass:{token}"),
+                        InlineKeyboardButton("🎵 Search Web / Tamil", callback_data=f"src:mass:{token}"),
                         InlineKeyboardButton("💚 Download Spotify", callback_data=f"src:sp:{token}"),
                     ],
                     [InlineKeyboardButton("❌ Cancel", callback_data="src:close")],
@@ -332,6 +465,30 @@ def register_downloader_handlers(
                 reply_markup=markup,
                 disable_web_page_preview=True,
             )
+
+        @client.on_message(filters.command(["ytm", "web"]))
+        async def _on_ytm(_c, msg):
+            uid = await _guard(msg)
+            if uid is None:
+                return
+            query, quality, force = parse_command_args(msg.text)
+            if not query:
+                await msg.reply_text("Usage: `/ytm <youtube_music_url_or_search_query> [-q flac|320|128] [-f]`")
+                return
+            if is_youtube_url(query):
+                task = await manager.enqueue(
+                    user_id=uid,
+                    chat_id=msg.chat.id,
+                    source="web",
+                    query_or_url=query,
+                    quality=quality,
+                    force=force,
+                )
+                text, markup = _format_queued_reply(task)
+                await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+                return
+            status_msg = await msg.reply_text(f"🔎 Searching YouTube Music for `{query}`...")
+            await _show_web_search(status_msg, uid, query, quality, force)
 
         @client.on_message(filters.command(["spotify", "sp"]))
         async def _on_spotify(_c, msg):
@@ -507,41 +664,91 @@ def register_downloader_handlers(
                 if entry is None:
                     await cq.answer("Selection expired. Run command again.", show_alert=True)
                     return
-                await cq.answer("Searching Masstamilan...")
-                await msg.edit_text(f"🔎 Searching Masstamilan for `{entry.payload}`...")
-                try:
-                    results: List[MassSearchResult] = await manager.masstamilan.search(str(entry.payload), limit=8)
-                except Exception as exc:
-                    await msg.edit_text(f"❌ Masstamilan search failed:\n`{exc}`")
+                await cq.answer("Searching...")
+                await msg.edit_text(f"🔎 Searching Tamil/Web albums for `{entry.payload}`...")
+                await _run_mass_or_web_search(
+                    msg,
+                    uid,
+                    str(entry.payload),
+                    entry.quality,
+                    entry.force,
+                )
+                return
+
+            if data.startswith("web:pick:"):
+                _, _, token, idx_str = data.split(":", 3)
+                entry = store.get(token)
+                if entry is None or not isinstance(entry.payload, list):
+                    await cq.answer("Search expired. Please search again.", show_alert=True)
                     return
-                if not results:
-                    await msg.edit_text(f"No Masstamilan results found for `{entry.payload}`.")
+                idx = int(idx_str)
+                if idx < 0 or idx >= len(entry.payload):
+                    await cq.answer("Invalid selection.", show_alert=True)
+                    return
+                picked_web: WebSearchResult = entry.payload[idx]
+                await cq.answer("Loading details...")
+                if picked_web.kind == "album":
+                    await msg.edit_text(f"🔎 Loading album `{picked_web.title}`...")
+                    try:
+                        web_alb: WebAlbum = await manager.web_downloader.fetch_album(picked_web.target)
+                    except Exception as exc:
+                        await msg.edit_text(f"❌ Failed to load album:\n`{exc}`")
+                        return
+                    alb_token = store.put(
+                        _CachedInteraction(
+                            kind="web_target",
+                            payload=(web_alb.playlist_url, web_alb.title),
+                            user_id=uid,
+                            force=entry.force,
+                        )
+                    )
+                    text, markup = _build_web_quality_reply(
+                        web_alb.title,
+                        web_alb.artist,
+                        web_alb.year,
+                        web_alb.track_count,
+                        alb_token,
+                    )
+                    await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
                     return
 
-                res_token = store.put(
+                trk_token = store.put(
                     _CachedInteraction(
-                        kind="search",
-                        payload=results,
+                        kind="web_target",
+                        payload=(picked_web.target, picked_web.title),
                         user_id=uid,
-                        quality=entry.quality,
                         force=entry.force,
                     )
                 )
-                rows = [
-                    [
-                        InlineKeyboardButton(
-                            (f"{i + 1}. {r.title}" + (f" ({r.subtitle})" if r.subtitle else ""))[:60],
-                            callback_data=f"mass:pick:{res_token}:{i}",
-                        )
-                    ]
-                    for i, r in enumerate(results)
-                ]
-                rows.append([InlineKeyboardButton("❌ Close", callback_data="src:close")])
-                await msg.edit_text(
-                    f"🎼 **Masstamilan results for** `{entry.payload}`:",
-                    reply_markup=InlineKeyboardMarkup(rows),
-                    disable_web_page_preview=True,
+                text, markup = _build_web_quality_reply(
+                    picked_web.title,
+                    picked_web.artist,
+                    picked_web.year,
+                    None,
+                    trk_token,
                 )
+                await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                return
+
+            if data.startswith("web:q:"):
+                _, _, token, q_choice = data.split(":", 3)
+                entry = store.get(token)
+                if entry is None or not isinstance(entry.payload, tuple):
+                    await cq.answer("Menu expired. Please search again.", show_alert=True)
+                    return
+                target_url, title = entry.payload
+                task = await manager.enqueue(
+                    user_id=uid,
+                    chat_id=msg.chat.id,
+                    source="web",
+                    query_or_url=target_url,
+                    title=title,
+                    quality=q_choice,
+                    force=entry.force,
+                )
+                text, markup = _format_queued_reply(task)
+                await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                await cq.answer("Task queued!")
                 return
 
             if data.startswith("mass:pick:"):
