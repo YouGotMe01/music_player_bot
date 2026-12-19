@@ -17,7 +17,13 @@ from app.services.downloader.bot_handlers import (
 )
 from app.services.downloader.download_manager import DownloadManager
 from app.services.downloader.masstamilan import MassAlbum, MassTrack
-from app.services.downloader.spotify_downloader import SpotDLRunner
+from app.services.downloader.spotify_downloader import (
+    SpotDLError,
+    SpotDLRunner,
+    _extract_first_error_url,
+    _read_saved_errors,
+    build_subprocess_env,
+)
 from app.services.downloader.web_downloader import (
     WebMusicDownloader,
     extract_masstamilan_query,
@@ -363,3 +369,106 @@ async def test_spotify_pipeline_and_cancellation(
         job = await session.scalar(select(DownloadJob).where(DownloadJob.gid == t_cancel.gid))
         assert job is not None
         assert job.status == "cancelled"
+
+
+async def test_spotdl_audio_provider_error_fallback_and_unwrapped_errors(
+    test_settings: Settings, tmp_path: Path, monkeypatch
+):
+    env = build_subprocess_env()
+    assert env["COLUMNS"] == "500"
+    assert env["NO_COLOR"] == "1"
+    assert env["PYTHONIOENCODING"] == "utf-8"
+    assert env["PYTHONUNBUFFERED"] == "1"
+
+    err_file = tmp_path / ".spotdl-errors.txt"
+    err_file.write_text(
+        "2026-12-19-15-41-12\n"
+        "https://open.spotify.com/track/6Ac6qpgKmphjNHog5pMhgd - AudioProviderError: "
+        "YT-DLP download error - https://music.youtube.com/watch?v=X1qWgqdgSoI\n",
+        encoding="utf-8",
+    )
+    saved = _read_saved_errors(err_file)
+    assert len(saved) == 1
+    assert "YT-DLP download error" in saved[0]
+    assert _extract_first_error_url(saved) == "https://music.youtube.com/watch?v=X1qWgqdgSoI"
+
+    runner = SpotDLRunner(test_settings)
+    cmd = runner.build_command(
+        "https://open.spotify.com/track/6Ac6qpgKmphjNHog5pMhgd",
+        "320",
+        audio_providers=["soundcloud", "youtube"],
+        save_errors_path=err_file,
+    )
+    audio_idx = cmd.index("--audio")
+    assert cmd[audio_idx + 1 : audio_idx + 3] == ["soundcloud", "youtube"]
+    assert "--save-errors" in cmd and str(err_file) in cmd
+
+    # Primary provider throws AudioProviderError -> retries with SoundCloud/YouTube fallback and succeeds
+    calls: list[tuple[str, Optional[list[str]]]] = []
+    out_file = tmp_path / "fallback.mp3"
+
+    async def fake_run_once(
+        _q,
+        _dir,
+        audio_format,
+        *,
+        audio_providers=None,
+        on_line=None,
+        on_process=None,
+        cancel_event=None,
+    ):
+        calls.append((audio_format, list(audio_providers) if audio_providers else None))
+        if len(calls) == 1:
+            raise SpotDLError(
+                "spotDL completed without producing any audio files. Details: "
+                "https://open.spotify.com/track/6Ac6qpgKmphjNHog5pMhgd - AudioProviderError: "
+                "YT-DLP download error - https://music.youtube.com/watch?v=X1qWgqdgSoI\n"
+                "Underlying yt-dlp error: ERROR: [youtube] X1qWgqdgSoI: Sign in to confirm you're not a bot."
+            )
+        out_file.write_bytes(b"mp3")
+        return [out_file]
+
+    monkeypatch.setattr(runner, "_run_once", fake_run_once)
+    files = await runner.download(
+        "https://open.spotify.com/track/6Ac6qpgKmphjNHog5pMhgd",
+        tmp_path,
+        quality="auto",
+    )
+    assert files == [out_file]
+    assert calls == [
+        ("flac", ["youtube-music", "youtube", "soundcloud"]),
+        ("320", ["soundcloud", "youtube"]),
+    ]
+
+    # When both primary and fallback fail, keep the informative error containing Underlying yt-dlp error
+    out_file.unlink()
+    calls.clear()
+
+    async def fake_both_fail(
+        _q,
+        _dir,
+        audio_format,
+        *,
+        audio_providers=None,
+        on_line=None,
+        on_process=None,
+        cancel_event=None,
+    ):
+        calls.append((audio_format, list(audio_providers) if audio_providers else None))
+        if len(calls) == 1:
+            raise SpotDLError(
+                "AudioProviderError: YT-DLP download error - https://music.youtube.com/watch?v=X1qWgqdgSoI\n"
+                "Underlying yt-dlp error: ERROR: [youtube] X1qWgqdgSoI: Sign in to confirm you're not a bot."
+            )
+        raise SpotDLError("AudioProviderError: LookupError")
+
+    monkeypatch.setattr(runner, "_run_once", fake_both_fail)
+    try:
+        await runner.download(
+            "https://open.spotify.com/track/6Ac6qpgKmphjNHog5pMhgd",
+            tmp_path,
+            quality="auto",
+        )
+        raise AssertionError("Expected SpotDLError")
+    except SpotDLError as exc:
+        assert "Underlying yt-dlp error:" in str(exc)

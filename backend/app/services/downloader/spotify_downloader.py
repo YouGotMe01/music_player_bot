@@ -160,13 +160,47 @@ def collect_audio_files(directory: Path) -> List[Path]:
 
 
 def build_subprocess_env() -> Dict[str, str]:
-    """Return environment with ~/.spotdl prepended to PATH so ffmpeg/deno are always found."""
+    """Return environment with ~/.spotdl prepended to PATH and unwrapped UTF-8 output."""
     env = os.environ.copy()
     spotdl_home = Path.home() / ".spotdl"
     if spotdl_home.exists():
         cur_path = env.get("PATH", "")
         env["PATH"] = f"{spotdl_home}{os.pathsep}{cur_path}" if cur_path else str(spotdl_home)
+    env["COLUMNS"] = "500"
+    env["NO_COLOR"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
     return env
+
+
+_SAVED_ERRORS_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$")
+_YTDLP_ERR_URL_RE = re.compile(r"YT-DLP download error\s*-\s*(https?://\S+)", re.IGNORECASE)
+_DEFAULT_AUDIO_PROVIDERS = ["youtube-music", "youtube", "soundcloud"]
+_FALLBACK_AUDIO_PROVIDERS = ["soundcloud", "youtube"]
+
+
+def _read_saved_errors(errors_path: Path, limit: int = 5) -> List[str]:
+    """Read unwrapped error lines written by spotDL `--save-errors`."""
+    if not errors_path.exists():
+        return []
+    try:
+        raw_lines = errors_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    lines = [
+        ln.strip()
+        for ln in raw_lines
+        if ln.strip() and not _SAVED_ERRORS_TS_RE.match(ln.strip())
+    ]
+    return lines[-limit:]
+
+
+def _extract_first_error_url(lines: List[str]) -> Optional[str]:
+    for line in lines:
+        match = _YTDLP_ERR_URL_RE.search(line)
+        if match:
+            return match.group(1).rstrip(").,;")
+    return None
 
 
 def resolve_isolated_python() -> Optional[Path]:
@@ -206,9 +240,12 @@ class SpotDLRunner:
         audio_format: str,
         *,
         cookies_path: Optional[Path] = None,
+        audio_providers: Optional[List[str]] = None,
+        save_errors_path: Optional[Path] = None,
     ) -> List[str]:
         """Construct the spotDL CLI invocation without mutating Spotify metadata."""
         fmt = "flac" if audio_format == "flac" else "mp3"
+        providers = audio_providers or list(_DEFAULT_AUDIO_PROVIDERS)
         cmd = [
             *self.resolve_spotdl_prefix(),
             "download",
@@ -216,14 +253,14 @@ class SpotDLRunner:
             "--format",
             fmt,
             "--audio",
-            "youtube-music",
-            "youtube",
-            "soundcloud",
+            *providers,
             "--output",
             "{artists} - {title}.{output-ext}",
             "--simple-tui",
             "--print-errors",
         ]
+        if save_errors_path is not None:
+            cmd.extend(["--save-errors", str(save_errors_path)])
         if cookies_path is not None:
             cmd.extend(["--cookie-file", str(cookies_path)])
         if fmt == "mp3":
@@ -240,6 +277,56 @@ class SpotDLRunner:
                 ]
             )
         return cmd
+
+    @staticmethod
+    def _resolve_ytdlp_prefix() -> List[str]:
+        py_bin = resolve_isolated_python()
+        if py_bin is not None:
+            return [str(py_bin), "-m", "yt_dlp"]
+        which_yt = shutil.which("yt-dlp")
+        if which_yt:
+            return [which_yt]
+        return [sys.executable, "-m", "yt_dlp"]
+
+    async def _probe_ytdlp_error(
+        self,
+        url: str,
+        *,
+        cookies_path: Optional[Path] = None,
+        timeout: float = 12.0,
+    ) -> Optional[str]:
+        """Run a fast simulated yt-dlp check to surface the real cause hidden by spotDL."""
+        cmd = [
+            *self._resolve_ytdlp_prefix(),
+            "--simulate",
+            "--no-warnings",
+            "--no-playlist",
+            url,
+        ]
+        if cookies_path is not None and cookies_path.exists():
+            cmd.extend(["--cookies", str(cookies_path)])
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                env=build_subprocess_env(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            try:
+                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            except asyncio.TimeoutError:
+                await self._terminate_process(proc)
+                return None
+            out = stdout.decode("utf-8", errors="replace")
+            for raw in out.splitlines():
+                line = raw.strip()
+                if "ERROR:" in line:
+                    return line
+            tail = [ln.strip() for ln in out.splitlines() if ln.strip()]
+            return tail[-1] if tail and proc.returncode != 0 else None
+        except Exception as exc:
+            logger.debug("yt-dlp error probe failed for %s: %s", url, exc)
+            return None
 
     async def download(
         self,
@@ -264,15 +351,42 @@ class SpotDLRunner:
                 query_or_url,
                 staging_dir,
                 target_fmt,
+                audio_providers=list(_DEFAULT_AUDIO_PROVIDERS),
                 on_line=on_line,
                 on_process=on_process,
                 cancel_event=cancel_event,
             )
-        except SpotDLError:
+        except SpotDLError as first_exc:
+            if collect_audio_files(staging_dir):
+                return collect_audio_files(staging_dir)
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError("Download cancelled by user")
+
+            err_text = str(first_exc)
+            if "AudioProviderError" in err_text or "YT-DLP download error" in err_text:
+                fallback_fmt = "320" if (quality == "auto" and target_fmt == "flac") else target_fmt
+                logger.warning(
+                    "spotDL hit AudioProviderError on primary provider; retrying with SoundCloud/YouTube fallback."
+                )
+                if on_line:
+                    on_line("Primary audio source failed, retrying via SoundCloud/YouTube...")
+                try:
+                    return await self._run_once(
+                        query_or_url,
+                        staging_dir,
+                        fallback_fmt,
+                        audio_providers=list(_FALLBACK_AUDIO_PROVIDERS),
+                        on_line=on_line,
+                        on_process=on_process,
+                        cancel_event=cancel_event,
+                    )
+                except SpotDLError as fallback_exc:
+                    if "Underlying yt-dlp error:" in err_text and "Underlying yt-dlp error:" not in str(fallback_exc):
+                        raise first_exc from fallback_exc
+                    raise
+
             # Automatic fallback to 320kbps MP3 when auto mode requested FLAC and it failed
-            if quality == "auto" and target_fmt == "flac" and not collect_audio_files(staging_dir):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise asyncio.CancelledError("Download cancelled by user")
+            if quality == "auto" and target_fmt == "flac":
                 logger.warning("spotDL FLAC download failed; falling back to 320kbps MP3.")
                 if on_line:
                     on_line("FLAC unavailable, falling back to 320kbps MP3...")
@@ -280,6 +394,7 @@ class SpotDLRunner:
                     query_or_url,
                     staging_dir,
                     "320",
+                    audio_providers=list(_DEFAULT_AUDIO_PROVIDERS),
                     on_line=on_line,
                     on_process=on_process,
                     cancel_event=cancel_event,
@@ -292,21 +407,41 @@ class SpotDLRunner:
         staging_dir: Path,
         audio_format: str,
         *,
+        audio_providers: Optional[List[str]] = None,
         on_line: Optional[Callable[[str], None]],
         on_process: Optional[Callable[[Optional[asyncio.subprocess.Process]], None]],
         cancel_event: Optional[asyncio.Event],
     ) -> List[Path]:
         cookies_path = prepare_cookies_copy(self.settings, staging_dir)
-        cmd = self.build_command(query_or_url, audio_format, cookies_path=cookies_path)
+        save_errors_path = staging_dir / ".spotdl-errors.txt"
+        save_errors_path.unlink(missing_ok=True)
+        cmd = self.build_command(
+            query_or_url,
+            audio_format,
+            cookies_path=cookies_path,
+            audio_providers=audio_providers,
+            save_errors_path=save_errors_path,
+        )
         logger.info(
-            "Executing spotDL in %s (cookies=%s): %s",
+            "Executing spotDL in %s (providers=%s, cookies=%s): %s",
             staging_dir,
+            ",".join(audio_providers or _DEFAULT_AUDIO_PROVIDERS),
             bool(cookies_path),
             " ".join(cmd[:6]),
         )
 
         recent_lines: List[str] = []
         error_lines: List[str] = []
+        expect_continuation = False
+        error_markers = (
+            "Error:",
+            "ERROR",
+            "AudioProviderError",
+            "FFmpegError",
+            "SpotifyError",
+            "Sign in to confirm",
+        )
+        underlying_ytdlp_error: Optional[str] = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -339,20 +474,16 @@ class SpotDLRunner:
                         recent_lines.append(line)
                         if len(recent_lines) > 30:
                             recent_lines.pop(0)
-                        if any(
-                            marker in line
-                            for marker in (
-                                "Error:",
-                                "ERROR",
-                                "AudioProviderError",
-                                "FFmpegError",
-                                "SpotifyError",
-                                "Sign in to confirm",
-                            )
-                        ):
+                        if expect_continuation and error_lines and not any(m in line for m in error_markers):
+                            error_lines[-1] = f"{error_lines[-1]} {line}"
+                            expect_continuation = False
+                        elif any(marker in line for marker in error_markers):
                             error_lines.append(line)
                             if len(error_lines) > 5:
                                 error_lines.pop(0)
+                            expect_continuation = line.endswith(":") or line.endswith("-")
+                        else:
+                            expect_continuation = False
                         if on_line:
                             on_line(line)
 
@@ -360,25 +491,38 @@ class SpotDLRunner:
             finally:
                 if on_process:
                     on_process(None)
+
+            files = collect_audio_files(staging_dir)
+            saved_errors = _read_saved_errors(save_errors_path)
+            if not files:
+                err_url = _extract_first_error_url(saved_errors or error_lines or recent_lines)
+                if err_url:
+                    underlying_ytdlp_error = await self._probe_ytdlp_error(
+                        err_url,
+                        cookies_path=cookies_path,
+                    )
         finally:
             if cookies_path is not None:
                 cookies_path.unlink(missing_ok=True)
+            save_errors_path.unlink(missing_ok=True)
 
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError("Download cancelled by user")
 
-        files = collect_audio_files(staging_dir)
         used_cookies = cookies_path is not None
+        chosen_errors = saved_errors or error_lines or recent_lines[-5:]
         if returncode != 0 and not files:
-            tail = (
-                "\n".join(error_lines or recent_lines[-5:])
-                if (error_lines or recent_lines)
-                else f"exit code {returncode}"
-            )
+            tail = "\n".join(chosen_errors) if chosen_errors else f"exit code {returncode}"
+            if underlying_ytdlp_error:
+                tail = f"{tail}\nUnderlying yt-dlp error: {underlying_ytdlp_error}"
+            logger.warning("spotDL failed (%s): %s", returncode, tail)
             raise SpotDLError(append_cookie_hint(f"spotDL failed ({returncode}): {tail}", used_cookies=used_cookies))
         if not files:
-            reason = "\n".join(error_lines or recent_lines[-5:])
+            reason = "\n".join(chosen_errors)
+            if underlying_ytdlp_error:
+                reason = f"{reason}\nUnderlying yt-dlp error: {underlying_ytdlp_error}" if reason else f"Underlying yt-dlp error: {underlying_ytdlp_error}"
             msg = f"spotDL completed without producing any audio files.{f' Details: {reason}' if reason else ''}"
+            logger.warning("%s", msg)
             raise SpotDLError(append_cookie_hint(msg, used_cookies=used_cookies))
         return files
 
