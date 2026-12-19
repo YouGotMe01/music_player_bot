@@ -14,9 +14,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 COPY backend/requirements.txt /build/requirements.txt
+COPY backend/requirements-spotdl.txt /build/requirements-spotdl.txt
 RUN grep -vE '^\s*(#|$|pytest)' /build/requirements.txt > /build/requirements.prod.txt \
     && pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r /build/requirements.prod.txt
+
+RUN python -m venv /opt/spotdl-venv \
+    && /opt/spotdl-venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/spotdl-venv/bin/pip install --no-cache-dir -r /build/requirements-spotdl.txt
 
 # Stage 3: Lightweight Python 3.12 runtime
 FROM python:3.12-slim AS runtime
@@ -29,7 +34,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=python-builder /opt/venv /opt/venv
+COPY --from=python-builder /opt/spotdl-venv /opt/spotdl-venv
 COPY backend/app /app/backend/app
 COPY backend/scripts /app/backend/scripts
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
@@ -37,7 +46,7 @@ COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 # Non-root user owning persistent /app/data mount point
 RUN groupadd --gid 10001 appgroup \
     && useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser \
-    && mkdir -p /app/data/cache /app/data/cache/artwork /app/data/cache/session \
+    && mkdir -p /app/data/cache /app/data/cache/artwork /app/data/cache/session /app/data/cache/downloads \
     && chown -R appuser:appgroup /app
 
 USER appuser

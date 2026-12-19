@@ -188,3 +188,34 @@ class SystemStatusOut(BaseModel):
     last_sync_status: Optional[str] = None
     sync_progress: SyncProgressResponse
     cache: CacheStatsOut
+
+
+class DownloadTaskCreateRequest(BaseModel):
+    source: Literal["auto", "spotify", "masstamilan"] = "auto"
+    query_or_url: str = Field(min_length=1, max_length=1000)
+    quality: Literal["auto", "flac", "320", "128", "zip"] = "auto"
+    force: bool = False
+
+
+class DownloadTaskOut(BaseModel):
+    gid: str
+    source: str
+    query_or_url: str
+    title: str
+    quality: str
+    status: str
+    stage: str
+    progress_pct: float = 0.0
+    downloaded_bytes: int = 0
+    total_bytes: int = 0
+    speed_bps: float = 0.0
+    eta_seconds: Optional[int] = None
+    current_track_name: Optional[str] = None
+    current_track_idx: int = 0
+    total_tracks: int = 0
+    uploaded_tracks: int = 0
+    skipped_duplicates: int = 0
+    failed_tracks: int = 0
+    error_message: Optional[str] = None
+    created_at: datetime
+    finished_at: Optional[datetime] = None

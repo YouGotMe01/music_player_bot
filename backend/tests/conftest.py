@@ -210,6 +210,51 @@ class MockTelegramProvider:
         dest_path.write_bytes(ch.thumbs[message_id])
         return dest_path
 
+    async def upload_audio(
+        self,
+        chat_id: Union[int, str],
+        file_path: Path,
+        *,
+        title: Optional[str] = None,
+        performer: Optional[str] = None,
+        duration: Optional[int] = None,
+        thumb_path: Optional[Path] = None,
+        caption: Optional[str] = None,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+    ) -> TelegramMediaInfo:
+        if not self.connected:
+            raise TelegramUnavailableError("Mock Telegram disconnected")
+        ch = self.channels.get(chat_id)
+        if ch is None:
+            raise TelegramUnavailableError(f"Channel {chat_id} not found")
+        payload = file_path.read_bytes()
+        if progress_cb:
+            progress_cb(len(payload), len(payload))
+        next_mid = (max(ch.messages.keys()) + 1) if ch.messages else 1
+        uid = f"mock_uid_{ch.chat_id}_{next_mid}_{len(payload)}"
+        info = TelegramMediaInfo(
+            message_id=next_mid,
+            chat_id=ch.chat_id,
+            is_empty=False,
+            is_audio=True,
+            file_id=f"mock_fid_{ch.chat_id}_{next_mid}",
+            file_unique_id=uid,
+            file_name=file_path.name,
+            title=title,
+            performer=performer,
+            caption=caption,
+            duration=duration,
+            file_size=len(payload),
+            mime_type="audio/flac" if file_path.suffix.lower() == ".flac" else "audio/mpeg",
+            has_thumb=bool(thumb_path and thumb_path.exists()),
+            thumb_file_id=f"mock_thumb_{next_mid}" if thumb_path and thumb_path.exists() else None,
+        )
+        ch.messages[next_mid] = info
+        ch.payloads[next_mid] = payload
+        if thumb_path and thumb_path.exists():
+            ch.thumbs[next_mid] = thumb_path.read_bytes()
+        return info
+
 
 @pytest.fixture
 def test_settings(tmp_path: Path) -> Settings:

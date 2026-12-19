@@ -1,0 +1,602 @@
+"""Pyrofork bot command and inline keyboard handlers (WZML-X style UX)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import logging
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+import uuid
+
+from app.config import Settings
+from app.services.downloader.download_manager import DownloadManager, DownloadTask
+from app.services.downloader.masstamilan import MassAlbum, MassSearchResult, is_masstamilan_url
+from app.services.downloader.spotify_downloader import is_spotify_url
+from app.services.telegram_client import TelegramProvider
+
+logger = logging.getLogger(__name__)
+
+_QUALITY_VALUES = {"auto", "flac", "mp3", "320", "128", "zip"}
+
+
+@dataclass
+class _CachedInteraction:
+    kind: str  # "query" | "search" | "album"
+    payload: Any
+    user_id: int
+    quality: str = "auto"
+    force: bool = False
+    created_at: float = field(default_factory=time.monotonic)
+
+
+class _InteractionStore:
+    """Short-lived token store keeping Telegram callback_data strictly under 64 bytes."""
+
+    def __init__(self, ttl_seconds: int = 1800, max_items: int = 200) -> None:
+        self._ttl = ttl_seconds
+        self._max = max_items
+        self._items: Dict[str, _CachedInteraction] = {}
+
+    def put(self, entry: _CachedInteraction) -> str:
+        self._prune()
+        token = uuid.uuid4().hex[:8]
+        self._items[token] = entry
+        return token
+
+    def get(self, token: str) -> Optional[_CachedInteraction]:
+        self._prune()
+        return self._items.get(token)
+
+    def _prune(self) -> None:
+        now = time.monotonic()
+        expired = [k for k, v in self._items.items() if now - v.created_at > self._ttl]
+        for k in expired:
+            self._items.pop(k, None)
+        while len(self._items) > self._max:
+            oldest = next(iter(self._items))
+            self._items.pop(oldest, None)
+
+
+def parse_command_args(raw_text: Optional[str]) -> Tuple[str, str, bool]:
+    """Parse `/cmd [flags] <url_or_query>` into (query_or_url, quality, force)."""
+    if not raw_text:
+        return "", "auto", False
+
+    parts = raw_text.strip().split()
+    if parts and parts[0].startswith("/"):
+        parts = parts[1:]
+
+    quality = "auto"
+    force = False
+    remaining: List[str] = []
+
+    i = 0
+    while i < len(parts):
+        tok = parts[i]
+        low = tok.lower()
+        if low in ("-f", "--force"):
+            force = True
+            i += 1
+            continue
+        if low in ("-zip", "--zip"):
+            quality = "zip"
+            i += 1
+            continue
+        if low in ("-q", "--quality") and i + 1 < len(parts):
+            cand = parts[i + 1].lower()
+            if cand in _QUALITY_VALUES:
+                quality = cand
+            i += 2
+            continue
+        if low.startswith("-q=") or low.startswith("--quality="):
+            cand = low.split("=", 1)[1]
+            if cand in _QUALITY_VALUES:
+                quality = cand
+            i += 1
+            continue
+        remaining.append(tok)
+        i += 1
+
+    return " ".join(remaining).strip(), quality, force
+
+
+def _is_authorized(settings: Settings, user_id: Optional[int]) -> bool:
+    if user_id is None:
+        return False
+    allowed = settings.parsed_allowed_user_ids
+    return bool(allowed and user_id in allowed)
+
+
+def _format_queued_reply(task: DownloadTask) -> tuple[str, object]:
+    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    src_label = "Spotify" if task.source == "spotify" else "Masstamilan"
+    text = (
+        f"📥 **Task Queued** [{src_label}]\n"
+        f"**Title:** `{task.title}`\n"
+        f"**Quality:** `{task.quality}` | **Force:** `{'Yes' if task.force else 'No'}`\n"
+        f"**GID:** `{task.gid}`"
+    )
+    markup = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("📊 Live Status", callback_data="dl:status"),
+                InlineKeyboardButton("❌ Cancel", callback_data=f"dl:cancel:{task.gid}"),
+            ]
+        ]
+    )
+    return text, markup
+
+
+def _build_album_quality_reply(
+    album: MassAlbum,
+    token: str,
+) -> tuple[str, object]:
+    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    details = [f"🎵 **{album.title}**"]
+    if album.year:
+        details.append(f"📅 **Year:** {album.year}")
+    if album.music_director:
+        details.append(f"🎼 **Music:** {album.music_director}")
+    if album.starring:
+        details.append(f"🎭 **Cast:** {album.starring}")
+    details.append(f"🎧 **Tracks found:** {len(album.tracks)}")
+    details.append("\nSelect download mode & quality (original tags & artwork preserved):")
+
+    buttons = []
+    if album.tracks:
+        buttons.append(
+            [
+                InlineKeyboardButton("320kbps Tracks", callback_data=f"mass:q:{token}:320"),
+                InlineKeyboardButton("128kbps Tracks", callback_data=f"mass:q:{token}:128"),
+            ]
+        )
+    zip_row = []
+    if album.zip_320_url:
+        zip_row.append(InlineKeyboardButton("📦 320kbps ZIP", callback_data=f"mass:q:{token}:zip"))
+    if album.zip_128_url:
+        zip_row.append(InlineKeyboardButton("📦 128kbps ZIP", callback_data=f"mass:q:{token}:zip128"))
+    if zip_row:
+        buttons.append(zip_row)
+    buttons.append([InlineKeyboardButton("❌ Close", callback_data="src:close")])
+
+    return "\n".join(details), InlineKeyboardMarkup(buttons)
+
+
+def register_downloader_handlers(
+    telegram: TelegramProvider,
+    manager: DownloadManager,
+    settings: Settings,
+) -> None:
+    """Attach WZML-X style downloader commands, callbacks, and notifier to the bot client."""
+    store = _InteractionStore()
+
+    async def _notify_chat(chat_id: int, text: str) -> None:
+        bot = telegram.get_bot_client()
+        if bot is None:
+            return
+        await bot.send_message(chat_id=chat_id, text=text, disable_web_page_preview=True)
+
+    manager.set_notifier(_notify_chat)
+
+    def _attach(client) -> None:
+        from pyrogram import filters
+        from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+        async def _guard(msg) -> Optional[int]:
+            uid = getattr(getattr(msg, "from_user", None), "id", None)
+            if not _is_authorized(settings, uid):
+                await msg.reply_text(
+                    "⛔ Unauthorized. Add your Telegram user ID to `ADMIN_USER_ID` or `BOT_ALLOWED_USER_IDS`."
+                )
+                return None
+            return uid
+
+        @client.on_message(filters.command(["help"]))
+        async def _on_help(_c, msg):
+            if await _guard(msg) is None:
+                return
+            await msg.reply_text(
+                "🎧 **Isaimini Music Downloader Bot (WZML-X Style)**\n\n"
+                "**Commands:**\n"
+                "• `/dl <url_or_query>` — Auto-detect Spotify/Masstamilan or pick source\n"
+                "• `/spotify <url_or_query>` — Download Spotify track/album/playlist via spotDL\n"
+                "• `/mass <url_or_query>` — Search or download from Masstamilan.dev\n"
+                "• `/search <query>` — Search Masstamilan albums interactively\n"
+                "• `/status` — Live auto-updating progress board\n"
+                "• `/cancel [gid]` — Cancel an active task (or reply to status)\n"
+                "• `/cancelall` — Cancel all queued/running tasks\n"
+                "• `/queue` — View recent and active download jobs\n"
+                "• `/open` — Open Isaimini Web Player\n\n"
+                "**Optional Flags:**\n"
+                "• `-q flac` | `-q 320` | `-q 128` | `-q zip` (quality/mode)\n"
+                "• `-f` / `--force` (skip duplicate check and re-upload)",
+                disable_web_page_preview=True,
+            )
+
+        async def _handle_mass_input(msg, uid: int, query_or_url: str, quality: str, force: bool) -> None:
+            if is_masstamilan_url(query_or_url):
+                status_msg = await msg.reply_text("🔎 Fetching Masstamilan album details...")
+                try:
+                    album = await manager.masstamilan.fetch_album(query_or_url)
+                except Exception as exc:
+                    await status_msg.edit_text(f"❌ Failed to fetch Masstamilan page:\n`{exc}`")
+                    return
+
+                if quality != "auto":
+                    task = await manager.enqueue(
+                        user_id=uid,
+                        chat_id=msg.chat.id,
+                        source="masstamilan",
+                        query_or_url=album.url,
+                        title=album.title,
+                        quality=quality,
+                        force=force,
+                        preloaded_album=album,
+                    )
+                    text, markup = _format_queued_reply(task)
+                    await status_msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                    return
+
+                token = store.put(
+                    _CachedInteraction(kind="album", payload=album, user_id=uid, force=force)
+                )
+                text, markup = _build_album_quality_reply(album, token)
+                await status_msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                return
+
+            status_msg = await msg.reply_text(f"🔎 Searching Masstamilan for `{query_or_url}`...")
+            try:
+                results = await manager.masstamilan.search(query_or_url, limit=8)
+            except Exception as exc:
+                await status_msg.edit_text(f"❌ Masstamilan search failed:\n`{exc}`")
+                return
+
+            if not results:
+                await status_msg.edit_text(f"No Masstamilan results found for `{query_or_url}`.")
+                return
+
+            token = store.put(
+                _CachedInteraction(
+                    kind="search",
+                    payload=results,
+                    user_id=uid,
+                    quality=quality,
+                    force=force,
+                )
+            )
+            rows = []
+            for idx, item in enumerate(results):
+                label = f"{idx + 1}. {item.title}"
+                if item.subtitle:
+                    label = f"{label} ({item.subtitle})"
+                rows.append(
+                    [InlineKeyboardButton(label[:60], callback_data=f"mass:pick:{token}:{idx}")]
+                )
+            rows.append([InlineKeyboardButton("❌ Close", callback_data="src:close")])
+            await status_msg.edit_text(
+                f"🎼 **Masstamilan results for** `{query_or_url}`:",
+                reply_markup=InlineKeyboardMarkup(rows),
+                disable_web_page_preview=True,
+            )
+
+        @client.on_message(filters.command(["dl", "leech", "l"]))
+        async def _on_dl(_c, msg):
+            uid = await _guard(msg)
+            if uid is None:
+                return
+            query, quality, force = parse_command_args(msg.text)
+            if not query:
+                await msg.reply_text("Usage: `/dl <spotify_or_masstamilan_url_or_query> [-q flac|320|128|zip] [-f]`")
+                return
+
+            if is_spotify_url(query):
+                task = await manager.enqueue(
+                    user_id=uid,
+                    chat_id=msg.chat.id,
+                    source="spotify",
+                    query_or_url=query,
+                    quality=quality,
+                    force=force,
+                )
+                text, markup = _format_queued_reply(task)
+                await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+                return
+
+            if is_masstamilan_url(query):
+                await _handle_mass_input(msg, uid, query, quality, force)
+                return
+
+            token = store.put(
+                _CachedInteraction(
+                    kind="query",
+                    payload=query,
+                    user_id=uid,
+                    quality=quality,
+                    force=force,
+                )
+            )
+            markup = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton("🎵 Search Masstamilan", callback_data=f"src:mass:{token}"),
+                        InlineKeyboardButton("💚 Download Spotify", callback_data=f"src:sp:{token}"),
+                    ],
+                    [InlineKeyboardButton("❌ Cancel", callback_data="src:close")],
+                ]
+            )
+            await msg.reply_text(
+                f"Choose source for `{query}`:",
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+
+        @client.on_message(filters.command(["spotify", "sp"]))
+        async def _on_spotify(_c, msg):
+            uid = await _guard(msg)
+            if uid is None:
+                return
+            query, quality, force = parse_command_args(msg.text)
+            if not query:
+                await msg.reply_text("Usage: `/spotify <spotify_url_or_song_query> [-q flac|320] [-f]`")
+                return
+
+            task = await manager.enqueue(
+                user_id=uid,
+                chat_id=msg.chat.id,
+                source="spotify",
+                query_or_url=query,
+                quality=quality,
+                force=force,
+            )
+            text, markup = _format_queued_reply(task)
+            await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+
+        @client.on_message(filters.command(["mass", "mt", "search"]))
+        async def _on_mass(_c, msg):
+            uid = await _guard(msg)
+            if uid is None:
+                return
+            query, quality, force = parse_command_args(msg.text)
+            if not query:
+                await msg.reply_text("Usage: `/mass <masstamilan_url_or_movie_name> [-q 320|128|zip] [-f]`")
+                return
+            await _handle_mass_input(msg, uid, query, quality, force)
+
+        @client.on_message(filters.command(["status"]))
+        async def _on_status(_c, msg):
+            if await _guard(msg) is None:
+                return
+            text = manager.format_status_board()
+            markup = manager.build_status_markup()
+            sent = await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+            if manager.list_active_tasks():
+                manager.register_status_message(sent.chat.id, sent.id, text)
+
+        @client.on_message(filters.command(["cancel"]))
+        async def _on_cancel(_c, msg):
+            if await _guard(msg) is None:
+                return
+            arg, _, _ = parse_command_args(msg.text)
+            gid = arg.split()[0] if arg else ""
+            if not gid and getattr(msg, "reply_to_message", None):
+                replied_text = getattr(msg.reply_to_message, "text", "") or ""
+                m = re.search(r"GID:\s*`?([a-f0-9]{8})`?", replied_text, re.IGNORECASE)
+                if m:
+                    gid = m.group(1)
+            if not gid:
+                active = manager.list_active_tasks()
+                if len(active) == 1:
+                    gid = active[0].gid
+
+            if not gid:
+                await msg.reply_text("Specify a GID (`/cancel <gid>`) or reply to a task message.")
+                return
+
+            if await manager.cancel_task(gid):
+                await msg.reply_text(f"🛑 Cancelling task `{gid}`...")
+            else:
+                await msg.reply_text(f"No active/queued task found with GID `{gid}`.")
+
+        @client.on_message(filters.command(["cancelall"]))
+        async def _on_cancel_all(_c, msg):
+            if await _guard(msg) is None:
+                return
+            count = await manager.cancel_all()
+            await msg.reply_text(f"🛑 Cancelled **{count}** active/queued task(s).")
+
+        @client.on_message(filters.command(["queue"]))
+        async def _on_queue(_c, msg):
+            if await _guard(msg) is None:
+                return
+            jobs = await manager.get_recent_jobs(limit=10)
+            if not jobs:
+                await msg.reply_text("📭 No download jobs recorded yet.")
+                return
+            lines = ["📜 **Recent & Queued Download Jobs:**\n"]
+            for j in jobs:
+                lines.append(
+                    f"• `{j.gid}` [{j.source}] **{j.title or j.query_or_url[:40]}** — `{j.status}` "
+                    f"(↑{j.uploaded_tracks} / skip {j.skipped_duplicates} / err {j.failed_tracks})"
+                )
+            await msg.reply_text("\n".join(lines), disable_web_page_preview=True)
+
+        @client.on_callback_query()
+        async def _on_callback(_c, cq):
+            uid = getattr(getattr(cq, "from_user", None), "id", None)
+            if not _is_authorized(settings, uid):
+                await cq.answer("Unauthorized.", show_alert=True)
+                return
+
+            data = cq.data or ""
+            msg = cq.message
+
+            if data == "src:close":
+                await cq.answer()
+                await msg.delete()
+                return
+
+            if data == "dl:refresh":
+                text = manager.format_status_board()
+                markup = manager.build_status_markup()
+                try:
+                    await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                    if manager.list_active_tasks():
+                        manager.register_status_message(msg.chat.id, msg.id, text)
+                except Exception:
+                    pass
+                await cq.answer("Refreshed")
+                return
+
+            if data == "dl:status":
+                text = manager.format_status_board()
+                markup = manager.build_status_markup()
+                sent = await msg.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+                if manager.list_active_tasks():
+                    manager.register_status_message(sent.chat.id, sent.id, text)
+                await cq.answer()
+                return
+
+            if data == "dl:cancelall":
+                cnt = await manager.cancel_all()
+                await cq.answer(f"Cancelled {cnt} task(s).")
+                text = manager.format_status_board()
+                markup = manager.build_status_markup()
+                try:
+                    await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                except Exception:
+                    pass
+                return
+
+            if data.startswith("dl:cancel:"):
+                gid = data.split(":", 2)[2]
+                ok = await manager.cancel_task(gid)
+                await cq.answer("Cancelling..." if ok else "Task already finished.")
+                text = manager.format_status_board()
+                markup = manager.build_status_markup()
+                try:
+                    await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                except Exception:
+                    pass
+                return
+
+            if data.startswith("src:sp:"):
+                token = data.split(":", 2)[2]
+                entry = store.get(token)
+                if entry is None:
+                    await cq.answer("Selection expired. Run command again.", show_alert=True)
+                    return
+                task = await manager.enqueue(
+                    user_id=uid,
+                    chat_id=msg.chat.id,
+                    source="spotify",
+                    query_or_url=str(entry.payload),
+                    quality=entry.quality,
+                    force=entry.force,
+                )
+                text, markup = _format_queued_reply(task)
+                await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                await cq.answer("Queued via Spotify")
+                return
+
+            if data.startswith("src:mass:"):
+                token = data.split(":", 2)[2]
+                entry = store.get(token)
+                if entry is None:
+                    await cq.answer("Selection expired. Run command again.", show_alert=True)
+                    return
+                await cq.answer("Searching Masstamilan...")
+                await msg.edit_text(f"🔎 Searching Masstamilan for `{entry.payload}`...")
+                try:
+                    results: List[MassSearchResult] = await manager.masstamilan.search(str(entry.payload), limit=8)
+                except Exception as exc:
+                    await msg.edit_text(f"❌ Masstamilan search failed:\n`{exc}`")
+                    return
+                if not results:
+                    await msg.edit_text(f"No Masstamilan results found for `{entry.payload}`.")
+                    return
+
+                res_token = store.put(
+                    _CachedInteraction(
+                        kind="search",
+                        payload=results,
+                        user_id=uid,
+                        quality=entry.quality,
+                        force=entry.force,
+                    )
+                )
+                rows = [
+                    [
+                        InlineKeyboardButton(
+                            (f"{i + 1}. {r.title}" + (f" ({r.subtitle})" if r.subtitle else ""))[:60],
+                            callback_data=f"mass:pick:{res_token}:{i}",
+                        )
+                    ]
+                    for i, r in enumerate(results)
+                ]
+                rows.append([InlineKeyboardButton("❌ Close", callback_data="src:close")])
+                await msg.edit_text(
+                    f"🎼 **Masstamilan results for** `{entry.payload}`:",
+                    reply_markup=InlineKeyboardMarkup(rows),
+                    disable_web_page_preview=True,
+                )
+                return
+
+            if data.startswith("mass:pick:"):
+                _, _, token, idx_str = data.split(":", 3)
+                entry = store.get(token)
+                if entry is None or not isinstance(entry.payload, list):
+                    await cq.answer("Search expired. Please search again.", show_alert=True)
+                    return
+                idx = int(idx_str)
+                if idx < 0 or idx >= len(entry.payload):
+                    await cq.answer("Invalid selection.", show_alert=True)
+                    return
+                picked: MassSearchResult = entry.payload[idx]
+                await cq.answer("Loading album...")
+                await msg.edit_text(f"🔎 Loading `{picked.title}`...")
+                try:
+                    album = await manager.masstamilan.fetch_album(picked.url)
+                except Exception as exc:
+                    await msg.edit_text(f"❌ Failed to load album:\n`{exc}`")
+                    return
+
+                alb_token = store.put(
+                    _CachedInteraction(
+                        kind="album",
+                        payload=album,
+                        user_id=uid,
+                        force=entry.force,
+                    )
+                )
+                text, markup = _build_album_quality_reply(album, alb_token)
+                await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                return
+
+            if data.startswith("mass:q:"):
+                _, _, token, q_choice = data.split(":", 3)
+                entry = store.get(token)
+                if entry is None or not isinstance(entry.payload, MassAlbum):
+                    await cq.answer("Album menu expired. Please fetch again.", show_alert=True)
+                    return
+                album = entry.payload
+                task = await manager.enqueue(
+                    user_id=uid,
+                    chat_id=msg.chat.id,
+                    source="masstamilan",
+                    query_or_url=album.url,
+                    title=album.title,
+                    quality=q_choice,
+                    force=entry.force,
+                    preloaded_album=album,
+                )
+                text, markup = _format_queued_reply(task)
+                await msg.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+                await cq.answer("Task queued!")
+                return
+
+            await cq.answer()
+
+    telegram.set_bot_registrar(_attach)

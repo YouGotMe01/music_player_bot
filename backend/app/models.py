@@ -174,3 +174,28 @@ class Setting(Base):
 
     key: Mapped[str] = mapped_column(String(255), primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+class DownloadJob(Base):
+    """Persistent log of music download & Telegram upload tasks."""
+
+    __tablename__ = "download_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    gid: Mapped[str] = mapped_column(String(32), nullable=False, unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    query_or_url: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    quality: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)
+    total_tracks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    uploaded_tracks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_duplicates: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_tracks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

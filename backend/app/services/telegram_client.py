@@ -92,6 +92,18 @@ class TelegramProvider(Protocol):
     async def download_thumbnail(
         self, chat_id: int, message_id: int, dest_path: Path
     ) -> Optional[Path]: ...
+    async def upload_audio(
+        self,
+        chat_id: Union[int, str],
+        file_path: Path,
+        *,
+        title: Optional[str] = None,
+        performer: Optional[str] = None,
+        duration: Optional[int] = None,
+        thumb_path: Optional[Path] = None,
+        caption: Optional[str] = None,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+    ) -> TelegramMediaInfo: ...
 
 
 def _extract_media_info_from_message(msg, fallback_chat_id: int, msg_id: int) -> TelegramMediaInfo:
@@ -150,10 +162,24 @@ class PyroforkTelegramClient:
         self._last_error: Optional[str] = None
         self._known_latest_ids: Dict[int, int] = {}
         self._on_peer_discovered: Optional[Callable[[], None]] = None
+        self._bot_registrar: Optional[Callable[[object], None]] = None
+        self._bot_connected: bool = False
         self._lock = asyncio.Lock()
 
     def set_on_peer_discovered(self, callback: Callable[[], None]) -> None:
         self._on_peer_discovered = callback
+
+    def set_bot_registrar(self, callback: Callable[[object], None]) -> None:
+        """Register additional bot command/callback handlers on the active bot client."""
+        self._bot_registrar = callback
+
+    def get_bot_client(self):
+        """Return the Pyrofork Client handling Bot API updates and uploads, if active."""
+        if self._mode == "user":
+            return self._bot_helper if self._bot_connected else None
+        if self._mode == "bot":
+            return self._client if self._connected else None
+        return None
 
     @property
     def is_configured(self) -> bool:
@@ -174,6 +200,7 @@ class PyroforkTelegramClient:
         }
 
         self._bot_helper = None
+        self._bot_connected = False
         if self.settings.telegram_session_string:
             self._mode = "user"
             self._client = Client(
@@ -187,11 +214,14 @@ class PyroforkTelegramClient:
                 self._bot_helper = Client(
                     name="music_bot_ui_helper",
                     bot_token=self.settings.bot_token,
-                    in_memory=True,
+                    workdir=str(session_dir),
                     no_updates=False,
                     **common_kwargs,
                 )
+                self._register_bot_peer_handler(self._bot_helper)
                 self._register_bot_command_handlers(self._bot_helper)
+                if self._bot_registrar is not None:
+                    self._bot_registrar(self._bot_helper)
         else:
             self._mode = "bot"
             self._client = Client(
@@ -204,6 +234,8 @@ class PyroforkTelegramClient:
             )
             self._register_bot_peer_handler(self._client)
             self._register_bot_command_handlers(self._client)
+            if self._bot_registrar is not None:
+                self._bot_registrar(self._client)
 
     async def start(self) -> None:
         async with self._lock:
@@ -212,6 +244,7 @@ class PyroforkTelegramClient:
             if not self.is_configured:
                 self._mode = "unconfigured"
                 self._connected = False
+                self._bot_connected = False
                 logger.info("Telegram credentials not configured; running in offline/unconfigured mode.")
                 return
 
@@ -232,8 +265,10 @@ class PyroforkTelegramClient:
                         await self._warmup_user_peers()
                         if self._bot_helper is not None:
                             await self._bot_helper.start()
+                            self._bot_connected = True
                             await self._configure_bot_menu(self._bot_helper)
                     else:
+                        self._bot_connected = True
                         await self._configure_bot_menu(self._client)
                     logger.info(
                         "Connected to Telegram (%s mode, alt_port=%s) as %s",
@@ -374,12 +409,23 @@ class PyroforkTelegramClient:
                 await msg.reply_text(fallback, disable_web_page_preview=True)
 
     async def _configure_bot_menu(self, client) -> None:
-        """Register /open command and persistent Mini App menu button when WEB_APP_URL is HTTPS."""
+        """Register bot commands and persistent Mini App menu button when WEB_APP_URL is HTTPS."""
         from pyrogram.types import BotCommand, MenuButtonWebApp, WebAppInfo
 
         try:
             await client.set_bot_commands(
-                [BotCommand("open", "Open Isaimini Music Player")]
+                [
+                    BotCommand("dl", "Download from Spotify or Masstamilan"),
+                    BotCommand("spotify", "Download track/album/playlist from Spotify"),
+                    BotCommand("mass", "Search or download from Masstamilan.dev"),
+                    BotCommand("search", "Search songs/albums interactively"),
+                    BotCommand("status", "Show live download & upload status"),
+                    BotCommand("cancel", "Cancel a running task by ID"),
+                    BotCommand("cancelall", "Cancel all active and queued tasks"),
+                    BotCommand("queue", "Show queued and recent download jobs"),
+                    BotCommand("open", "Open Isaimini Music Player"),
+                    BotCommand("help", "Show downloader bot commands"),
+                ]
             )
         except Exception as exc:
             logger.debug("Could not set bot commands: %s", exc)
@@ -417,6 +463,7 @@ class PyroforkTelegramClient:
                 except Exception as exc:
                     logger.warning("Error while stopping Telegram client: %s", exc)
             self._connected = False
+            self._bot_connected = False
             self._client = None
 
     def _require_client(self):
@@ -731,3 +778,68 @@ class PyroforkTelegramClient:
         except Exception as exc:
             logger.debug("Thumbnail download skipped for %s/%s: %s", chat_id, message_id, exc)
             return None
+
+    async def upload_audio(
+        self,
+        chat_id: Union[int, str],
+        file_path: Path,
+        *,
+        title: Optional[str] = None,
+        performer: Optional[str] = None,
+        duration: Optional[int] = None,
+        thumb_path: Optional[Path] = None,
+        caption: Optional[str] = None,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+    ) -> TelegramMediaInfo:
+        """Upload an audio file to a Telegram channel using the bot client."""
+        from pyrogram.errors import FloodWait
+
+        bot_client = self.get_bot_client()
+        if bot_client is None:
+            raise TelegramUnavailableError(
+                "Telegram Bot client is not active. Configure BOT_TOKEN to upload via bot."
+            )
+
+        target_ref: Union[int, str] = chat_id
+        for attempt in range(3):
+            try:
+                sent_msg = await bot_client.send_audio(
+                    chat_id=target_ref,
+                    audio=str(file_path),
+                    file_name=file_path.name,
+                    title=title,
+                    performer=performer,
+                    duration=duration or 0,
+                    thumb=str(thumb_path) if thumb_path and thumb_path.exists() else None,
+                    caption=caption,
+                    progress=progress_cb,
+                )
+                resolved_chat_id = (
+                    getattr(getattr(sent_msg, "chat", None), "id", None)
+                    or (chat_id if isinstance(chat_id, int) else 0)
+                )
+                if sent_msg.id > self._known_latest_ids.get(resolved_chat_id, 0):
+                    self._known_latest_ids[resolved_chat_id] = sent_msg.id
+                return _extract_media_info_from_message(sent_msg, resolved_chat_id, sent_msg.id)
+            except FloodWait as fw:
+                logger.warning("FloodWait (%ss) while uploading %s", fw.value, file_path.name)
+                await asyncio.sleep(fw.value + 1)
+            except Exception as exc:
+                err_msg = str(exc)
+                if attempt == 0 and ("PEER_ID_INVALID" in err_msg or "CHANNEL_INVALID" in err_msg):
+                    info = await self._probe_bot_http_get_chat(chat_id)
+                    if info.get("username"):
+                        target_ref = info["username"]
+                        continue
+                    if info.get("ok") is True:
+                        raise TelegramUnavailableError(
+                            f"Bot cannot resolve MTProto peer for {chat_id} yet. "
+                            "Forward one message from that channel to your bot or post a message in the channel, then retry."
+                        ) from exc
+                    raise TelegramUnavailableError(
+                        f"Bot cannot post to channel {chat_id}: {info.get('description') or err_msg}. "
+                        "Ensure the bot is an Administrator with Post Messages permission."
+                    ) from exc
+                raise
+
+        raise RuntimeError(f"Failed to upload {file_path.name} after FloodWait retries")

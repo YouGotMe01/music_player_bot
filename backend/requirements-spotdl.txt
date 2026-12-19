@@ -1,0 +1,3 @@
+# Isolated dependencies for Spotify downloading (avoids spotDL's older FastAPI pin)
+spotdl>=4.2.10
+yt-dlp>=2025.1.15

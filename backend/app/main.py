@@ -15,10 +15,12 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, get_settings
 from app.database import create_engine_and_sessionmaker, init_db
-from app.routers import auth, favorites, history, library, playlists, songs, system
+from app.routers import auth, downloader, favorites, history, library, playlists, songs, system
 from app.security import LoginRateLimiter, SessionTokenManager
 from app.services.auto_playlists import enrich_cached_songs_and_sync_composers
 from app.services.cache import AudioCacheManager
+from app.services.downloader.bot_handlers import register_downloader_handlers
+from app.services.downloader.download_manager import DownloadManager
 from app.services.indexer import ChannelIndexer
 from app.services.telegram_client import PyroforkTelegramClient, TelegramProvider
 
@@ -48,6 +50,9 @@ def create_app(
             lambda: asyncio.create_task(indexer.sync_all(full_rescan=False))
         )
     cache_manager = AudioCacheManager(app_settings, session_factory, tg_client)
+    download_manager = DownloadManager(app_settings, session_factory, tg_client, indexer)
+    if hasattr(tg_client, "set_bot_registrar"):
+        register_downloader_handlers(tg_client, download_manager, app_settings)
     token_manager = SessionTokenManager(
         secret_key=app_settings.app_secret_key,
         max_age_seconds=app_settings.session_expire_hours * 3600,
@@ -128,6 +133,7 @@ def create_app(
                     task.cancel()
                     with suppress(asyncio.CancelledError):
                         await task
+            await download_manager.shutdown()
             await tg_client.stop()
             await engine.dispose()
 
@@ -145,6 +151,7 @@ def create_app(
     app.state.telegram = tg_client
     app.state.indexer = indexer
     app.state.cache_manager = cache_manager
+    app.state.download_manager = download_manager
     app.state.token_manager = token_manager
     app.state.rate_limiter = rate_limiter
 
@@ -163,6 +170,7 @@ def create_app(
     app.include_router(favorites.router)
     app.include_router(history.router)
     app.include_router(system.router)
+    app.include_router(downloader.router)
 
     # Optional built frontend static file serving (for unified Docker image)
     dist_dir = Path(app_settings.frontend_dist_dir) if app_settings.frontend_dist_dir else None

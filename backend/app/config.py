@@ -84,6 +84,26 @@ class Settings(BaseSettings):
     app_version: str = Field(default="1.0.0")
     frontend_dist_dir: str = Field(default="")
 
+    # Music Downloader & Bot Uploader settings
+    upload_channel_id: str = Field(
+        default="",
+        description="Target Telegram channel ID or username for bot uploads (defaults to first TELEGRAM_CHANNEL_IDS)",
+    )
+    bot_allowed_user_ids: str = Field(
+        default="",
+        description="Comma/space-separated Telegram user IDs allowed to use downloader bot commands",
+    )
+    download_concurrency: int = Field(default=2, ge=1, le=5)
+    upload_concurrency: int = Field(default=1, ge=1, le=3)
+    download_prefer_format: str = Field(
+        default="flac",
+        description="Preferred audio format for Spotify downloads ('flac' or 'mp3')",
+    )
+    spotify_client_id: str = Field(default="")
+    spotify_client_secret: str = Field(default="")
+    masstamilan_base_url: str = Field(default="https://www.masstamilan.dev")
+    status_update_interval_seconds: int = Field(default=4, ge=2, le=30)
+
     @property
     def parsed_channel_ids(self) -> List[Union[int, str]]:
         """Parse TELEGRAM_CHANNEL_IDS into ints (for numeric IDs) or strings (usernames)."""
@@ -145,6 +165,41 @@ class Settings(BaseSettings):
     @property
     def artwork_dir_path(self) -> Path:
         return self.cache_dir_path / "artwork"
+
+    @property
+    def downloads_dir_path(self) -> Path:
+        return self.cache_dir_path / "downloads"
+
+    @property
+    def parsed_upload_channel_id(self) -> Optional[Union[int, str]]:
+        """Resolve the target upload channel ID/username, defaulting to first parsed channel."""
+        raw = self.upload_channel_id.strip()
+        if raw:
+            try:
+                return int(raw)
+            except ValueError:
+                return raw
+        channels = self.parsed_channel_ids
+        return channels[0] if channels else None
+
+    @property
+    def parsed_allowed_user_ids(self) -> List[int]:
+        """Parse BOT_ALLOWED_USER_IDS, falling back to ADMIN_USER_ID if configured."""
+        ids: List[int] = []
+        if self.bot_allowed_user_ids.strip():
+            for item in self.bot_allowed_user_ids.replace(",", " ").split():
+                item = item.strip()
+                if not item:
+                    continue
+                try:
+                    uid = int(item)
+                    if uid not in ids:
+                        ids.append(uid)
+                except ValueError:
+                    continue
+        if self.admin_user_id is not None and self.admin_user_id not in ids:
+            ids.append(self.admin_user_id)
+        return ids
 
     @property
     def cache_max_bytes(self) -> int:
