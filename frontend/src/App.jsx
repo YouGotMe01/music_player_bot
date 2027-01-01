@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api/client";
 import { MobileNav } from "./components/MobileNav";
 import { PlayerBar } from "./components/PlayerBar";
@@ -17,6 +17,7 @@ import { PlaylistDetailPage } from "./pages/PlaylistDetailPage";
 import { PlaylistsPage } from "./pages/PlaylistsPage";
 import { SearchPage } from "./pages/SearchPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { findNewlyCompletedUploadGids, hasActiveDownloadTasks } from "./utils/downloaderLogic";
 
 function AuthenticatedShell() {
   const { user, logout } = useAuth();
@@ -27,6 +28,8 @@ function AuthenticatedShell() {
   const [addSongTarget, setAddSongTarget] = useState(null);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [downloadTasks, setDownloadTasks] = useState([]);
+  const activeTaskGidsRef = useRef(new Set());
 
   const loadPlaylists = useCallback(async () => {
     try {
@@ -40,6 +43,40 @@ function AuthenticatedShell() {
   useEffect(() => {
     loadPlaylists();
   }, [loadPlaylists]);
+
+  const refreshDownloadTasks = useCallback(async () => {
+    try {
+      const list = await api.getDownloadTasks();
+      const next = Array.isArray(list) ? list : [];
+      const finishedUploads = findNewlyCompletedUploadGids(activeTaskGidsRef.current, next);
+      activeTaskGidsRef.current = new Set(
+        next.filter((t) => t.status === "queued" || t.status === "running").map((t) => t.gid)
+      );
+      setDownloadTasks(next);
+      if (finishedUploads.length > 0) {
+        setRefreshKey((k) => k + 1);
+        loadPlaylists();
+      }
+    } catch {
+      // Ignore transient network error
+    }
+  }, [loadPlaylists]);
+
+  useEffect(() => {
+    refreshDownloadTasks();
+  }, [refreshDownloadTasks]);
+
+  useEffect(() => {
+    if (!hasActiveDownloadTasks(downloadTasks)) return undefined;
+    const timer = setTimeout(() => {
+      refreshDownloadTasks();
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [downloadTasks, refreshDownloadTasks]);
+
+  const activeDownloadCount = downloadTasks.filter(
+    (t) => t.status === "queued" || t.status === "running"
+  ).length;
 
   const handleToggleFavorite = async (song, onLocalUpdate = null) => {
     const nextFav = !song.is_favorite;
@@ -118,9 +155,12 @@ function AuthenticatedShell() {
     if (route === "search") {
       return (
         <SearchPage
+          refreshKey={refreshKey}
           onToggleFavorite={handleToggleFavorite}
           onAddToPlaylistClick={setAddSongTarget}
           onOpenAlbum={(name) => setRoute(`album:${encodeURIComponent(name)}`)}
+          downloadTasks={downloadTasks}
+          onRefreshDownloadTasks={refreshDownloadTasks}
         />
       );
     }
@@ -202,6 +242,7 @@ function AuthenticatedShell() {
         onCreatePlaylist={() => setCreateOpen(true)}
         onLogout={logout}
         username={user.username}
+        activeDownloadCount={activeDownloadCount}
       />
 
       <main className="main-content">
@@ -221,7 +262,11 @@ function AuthenticatedShell() {
         expanded={playerExpanded}
         onExpandedChange={setPlayerExpanded}
       />
-      <MobileNav activeRoute={route} onNavigate={setRoute} />
+      <MobileNav
+        activeRoute={route}
+        onNavigate={setRoute}
+        activeDownloadCount={activeDownloadCount}
+      />
       <QueueDrawer />
       <TelegramMiniAppBridge
         route={route}

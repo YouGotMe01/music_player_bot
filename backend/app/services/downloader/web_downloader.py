@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
 import re
 import shutil
 import sys
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.config import Settings
 from app.services.downloader.cookies import append_cookie_hint, prepare_cookies_copy
@@ -42,6 +42,7 @@ class WebSearchResult:
     target: str  # browseId (for album) or watch URL (for song)
     artist: str = ""
     year: Optional[str] = None
+    thumbnail_url: Optional[str] = None
 
     @property
     def subtitle(self) -> str:
@@ -64,6 +65,8 @@ class WebAlbum:
     artist: str = ""
     year: Optional[str] = None
     track_count: int = 0
+    thumbnail_url: Optional[str] = None
+    tracks: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def is_youtube_url(text: str) -> bool:
@@ -110,6 +113,10 @@ class WebMusicDownloader:
 import json, sys
 from ytmusicapi import YTMusic
 
+def pick_thumb(item):
+    thumbs = item.get("thumbnails") or []
+    return thumbs[-1].get("url") if thumbs and isinstance(thumbs[-1], dict) else None
+
 yt = YTMusic()
 q = sys.argv[1]
 lim = int(sys.argv[2])
@@ -125,6 +132,7 @@ for a in albums:
             "target": bid,
             "artist": ", ".join(x.get("name", "") for x in a.get("artists", []) if x.get("name")),
             "year": str(a.get("year")) if a.get("year") else None,
+            "thumbnail_url": pick_thumb(a),
         })
 for s in songs:
     vid = s.get("videoId")
@@ -135,6 +143,7 @@ for s in songs:
             "target": f"https://music.youtube.com/watch?v={vid}",
             "artist": ", ".join(x.get("name", "") for x in s.get("artists", []) if x.get("name")),
             "year": None,
+            "thumbnail_url": pick_thumb(s),
         })
 print(json.dumps(out[:lim]))
 """.strip()
@@ -161,6 +170,7 @@ print(json.dumps(out[:lim]))
                 target=item["target"],
                 artist=item.get("artist") or "",
                 year=item.get("year"),
+                thumbnail_url=item.get("thumbnail_url"),
             )
             for item in raw_items
             if item.get("title") and item.get("target")
@@ -175,12 +185,25 @@ from ytmusicapi import YTMusic
 alb = YTMusic().get_album(sys.argv[1])
 pid = alb.get("audioPlaylistId") or ""
 artists = ", ".join(x.get("name", "") for x in alb.get("artists", []) if x.get("name"))
+thumbs = alb.get("thumbnails") or []
+thumb_url = thumbs[-1].get("url") if thumbs and isinstance(thumbs[-1], dict) else None
+tracks_out = []
+for t in (alb.get("tracks") or []):
+    vid = t.get("videoId")
+    tracks_out.append({
+        "title": t.get("title") or "Track",
+        "singers": ", ".join(x.get("name", "") for x in (t.get("artists") or []) if x.get("name")) or artists,
+        "duration_text": str(t.get("duration") or ""),
+        "target_url": f"https://music.youtube.com/watch?v={vid}" if vid else None,
+    })
 print(json.dumps({
     "title": alb.get("title", "Album"),
     "playlist_url": f"https://music.youtube.com/playlist?list={pid}" if pid else "",
     "artist": artists,
     "year": str(alb.get("year")) if alb.get("year") else None,
     "track_count": len(alb.get("tracks") or []),
+    "thumbnail_url": thumb_url,
+    "tracks": tracks_out,
 }))
 """.strip()
         proc = await asyncio.create_subprocess_exec(
@@ -206,6 +229,8 @@ print(json.dumps({
             artist=data.get("artist") or "",
             year=data.get("year"),
             track_count=int(data.get("track_count") or 0),
+            thumbnail_url=data.get("thumbnail_url"),
+            tracks=list(data.get("tracks") or []),
         )
 
     def build_command(

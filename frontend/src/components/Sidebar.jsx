@@ -17,6 +17,7 @@ export function Sidebar({
   onCreatePlaylist,
   onLogout,
   username,
+  activeDownloadCount = 0,
 }) {
   const customPlaylists = playlists.filter((pl) => !pl.auto_key);
   return (
@@ -38,10 +39,16 @@ export function Sidebar({
         <button
           type="button"
           className={`nav-item ${activeRoute === "search" ? "active" : ""}`}
+          aria-label="Search"
           onClick={() => onNavigate("search")}
         >
           <Search size={18} />
           <span>Search</span>
+          {activeDownloadCount > 0 && (
+            <span className="nav-badge" aria-hidden="true">
+              {activeDownloadCount}
+            </span>
+          )}
         </button>
         <button
           type="button"

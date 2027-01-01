@@ -332,6 +332,7 @@ class DownloadManager:
         self._dl_sem = asyncio.Semaphore(settings.download_concurrency)
         self._ul_sem = asyncio.Semaphore(settings.upload_concurrency)
         self._tasks: Dict[str, DownloadTask] = {}
+        self._mass_album_cache: Dict[str, Tuple[float, MassAlbum]] = {}
         self._status_messages: Dict[Tuple[int, int], str] = {}  # (chat_id, msg_id) -> last_text
         self._status_loop_task: Optional[asyncio.Task] = None
         self._notify_cb: Optional[Callable[[int, str], asyncio.Future]] = None
@@ -345,6 +346,26 @@ class DownloadManager:
 
     def list_all_tasks(self) -> List[DownloadTask]:
         return sorted(self._tasks.values(), key=lambda t: t.created_at, reverse=True)
+
+    def cache_mass_album(self, url: str, album: MassAlbum) -> None:
+        now = time.monotonic()
+        expired = [k for k, (ts, _alb) in self._mass_album_cache.items() if now - ts > 1800]
+        for k in expired:
+            self._mass_album_cache.pop(k, None)
+        while len(self._mass_album_cache) >= 50:
+            oldest = next(iter(self._mass_album_cache))
+            self._mass_album_cache.pop(oldest, None)
+        self._mass_album_cache[url.strip()] = (now, album)
+
+    def get_cached_mass_album(self, url: str) -> Optional[MassAlbum]:
+        entry = self._mass_album_cache.get(url.strip())
+        if entry is None:
+            return None
+        ts, album = entry
+        if time.monotonic() - ts > 1800:
+            self._mass_album_cache.pop(url.strip(), None)
+            return None
+        return album
 
     def get_task(self, gid: str) -> Optional[DownloadTask]:
         return self._tasks.get(gid.strip())
@@ -956,7 +977,7 @@ class DownloadManager:
             task.created_playlist_count = len(existing_items)
 
     async def _send_completion_notice(self, task: DownloadTask) -> None:
-        if self._notify_cb is None:
+        if self._notify_cb is None or not task.chat_id:
             return
         if task.status == "completed":
             pl_line = (

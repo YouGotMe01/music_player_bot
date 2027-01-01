@@ -1,6 +1,6 @@
 import { Heart, Home, Library, ListMusic, Search, Settings } from "lucide-react";
 
-export function MobileNav({ activeRoute, onNavigate }) {
+export function MobileNav({ activeRoute, onNavigate, activeDownloadCount = 0 }) {
   const items = [
     { id: "home", label: "Home", Icon: Home },
     { id: "search", label: "Search", Icon: Search },
@@ -21,10 +21,18 @@ export function MobileNav({ activeRoute, onNavigate }) {
           <button
             key={id}
             type="button"
+            aria-label={label}
             className={`mobile-nav-btn ${isActive ? "active" : ""}`}
             onClick={() => onNavigate(id)}
           >
-            <Icon size={18} />
+            <span className="mobile-nav-icon-wrap">
+              <Icon size={18} />
+              {id === "search" && activeDownloadCount > 0 && (
+                <span className="mobile-nav-badge" aria-hidden="true">
+                  {activeDownloadCount}
+                </span>
+              )}
+            </span>
             <span>{label}</span>
           </button>
         );

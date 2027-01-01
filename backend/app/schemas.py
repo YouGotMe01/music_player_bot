@@ -194,8 +194,56 @@ class SystemStatusOut(BaseModel):
 class DownloadTaskCreateRequest(BaseModel):
     source: Literal["auto", "spotify", "masstamilan", "web"] = "auto"
     query_or_url: str = Field(min_length=1, max_length=1000)
-    quality: Literal["auto", "flac", "320", "128", "zip"] = "auto"
+    title: Optional[str] = Field(default=None, max_length=255)
+    quality: Literal["auto", "flac", "mp3", "320", "128", "zip", "zip128"] = "auto"
     force: bool = False
+    selected_indices: Optional[List[int]] = None
+
+
+class DownloaderSearchItemOut(BaseModel):
+    source: Literal["masstamilan", "web"]
+    kind: Literal["album", "song"]
+    title: str
+    subtitle: str = ""
+    target: str
+    artist: str = ""
+    year: Optional[str] = None
+    music_director: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+
+
+class DownloaderSearchResponse(BaseModel):
+    query: str
+    source_used: Literal["masstamilan", "web", "url"]
+    fallback_reason: Optional[str] = None
+    detected_url_source: Optional[Literal["spotify", "masstamilan", "web"]] = None
+    items: List[DownloaderSearchItemOut] = Field(default_factory=list)
+
+
+class DownloaderTrackOut(BaseModel):
+    index: int
+    title: str
+    singers: str = ""
+    duration_text: str = ""
+    target_url: Optional[str] = None
+    has_320: bool = False
+    has_128: bool = False
+
+
+class DownloaderAlbumDetailOut(BaseModel):
+    source: Literal["masstamilan", "web"]
+    title: str
+    target_url: str
+    artist: str = ""
+    year: Optional[str] = None
+    music_director: Optional[str] = None
+    starring: Optional[str] = None
+    cover_url: Optional[str] = None
+    track_count: int = 0
+    tracks: List[DownloaderTrackOut] = Field(default_factory=list)
+    has_zip_320: bool = False
+    has_zip_128: bool = False
+    quality_options: List[str] = Field(default_factory=list)
 
 
 class DownloadTaskOut(BaseModel):

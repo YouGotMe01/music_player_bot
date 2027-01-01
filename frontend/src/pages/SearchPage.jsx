@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { Disc3, Play, Search, X } from "lucide-react";
+import { CloudDownload, Disc3, Play, Search, X } from "lucide-react";
 import { api } from "../api/client";
 import { ArtworkImage } from "../components/ArtworkImage";
+import { DownloaderPanel } from "../components/DownloaderPanel";
 import { EmptyState } from "../components/EmptyState";
 import { SongTable } from "../components/SongTable";
 import { usePlayer } from "../context/PlayerContext";
+import { hasActiveDownloadTasks } from "../utils/downloaderLogic";
 
 function AlbumCardsGrid({ albums, onOpenAlbum, onPlayAlbum, playingAlbum }) {
   if (!albums || albums.length === 0) return null;
@@ -50,9 +52,19 @@ function AlbumCardsGrid({ albums, onOpenAlbum, onPlayAlbum, playingAlbum }) {
   );
 }
 
-export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum }) {
+export function SearchPage({
+  refreshKey = 0,
+  onToggleFavorite,
+  onAddToPlaylistClick,
+  onOpenAlbum,
+  downloadTasks = [],
+  onRefreshDownloadTasks,
+}) {
   const { playPlaylist } = usePlayer();
+  const [tab, setTab] = useState("library"); // "library" | "online"
   const [query, setQuery] = useState("");
+  const [onlineInitialQuery, setOnlineInitialQuery] = useState("");
+  const [autoSearchToken, setAutoSearchToken] = useState(0);
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [results, setResults] = useState([]);
@@ -65,7 +77,12 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum
   const [error, setError] = useState("");
   const limit = 25;
 
-  // Load top movie albums when search box is empty
+  const activeDownloadCount = downloadTasks.filter(
+    (t) => t.status === "queued" || t.status === "running"
+  ).length;
+  const downloadsActive = hasActiveDownloadTasks(downloadTasks);
+
+  // Load top movie albums when search box is empty (or after uploads finish indexing)
   useEffect(() => {
     let active = true;
     api
@@ -77,7 +94,14 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshKey]);
+
+  // Refresh task list when entering Search -> Online Download
+  useEffect(() => {
+    if (tab === "online") {
+      onRefreshDownloadTasks?.();
+    }
+  }, [tab, onRefreshDownloadTasks]);
 
   // Debounced search, movie albums & suggestions
   useEffect(() => {
@@ -114,7 +138,7 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [query, offset]);
+  }, [query, offset, refreshKey]);
 
   const handlePlayAlbum = async (albumName) => {
     if (!albumName || playingAlbum === albumName) return;
@@ -131,16 +155,66 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum
     }
   };
 
+  const openOnlineSearchForQuery = (qText) => {
+    const clean = (qText || "").trim();
+    if (clean) {
+      setOnlineInitialQuery(clean);
+      setAutoSearchToken((t) => t + 1);
+    }
+    setTab("online");
+  };
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h1 className="page-title">Search</h1>
           <p className="page-subtitle">
-            Search songs, movie albums, composers, artists, or filenames
+            {tab === "online"
+              ? "Search Masstamilan & YouTube Music or paste Spotify/YouTube links to add songs to Telegram"
+              : "Search your Telegram library or switch to Online Download (/search)"}
           </p>
         </div>
       </div>
+
+      <div className="search-mode-tabs" role="tablist" aria-label="Search mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "library"}
+          className={`search-mode-tab ${tab === "library" ? "active" : ""}`}
+          onClick={() => setTab("library")}
+        >
+          <Search size={15} />
+          <span>My Library</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "online"}
+          className={`search-mode-tab ${tab === "online" ? "active" : ""}`}
+          onClick={() => setTab("online")}
+        >
+          <CloudDownload size={15} />
+          <span>Online Download (/search)</span>
+          {downloadsActive && (
+            <span className="tab-count-badge" aria-label={`${activeDownloadCount} active downloads`}>
+              {activeDownloadCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {tab === "online" ? (
+        <DownloaderPanel
+          initialQuery={onlineInitialQuery}
+          autoSearchToken={autoSearchToken}
+          tasks={downloadTasks}
+          onTasksChanged={onRefreshDownloadTasks}
+          onSwitchToLibrary={() => setTab("library")}
+        />
+      ) : (
+        <>
 
       <div className="search-box-wrap" style={{ marginBottom: 22 }}>
         <div className="search-input-row">
@@ -221,10 +295,22 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum
           <div className="skeleton-row" />
         </div>
       ) : results.length === 0 && albums.length === 0 ? (
-        <EmptyState
-          title={`No matches for "${query}"`}
-          description="Try fewer words or check spelling."
-        />
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <EmptyState
+            title={`No matches for "${query}"`}
+            description="Search online across Masstamilan & YouTube Music to download this directly to Telegram."
+          />
+          <div>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => openOnlineSearchForQuery(query)}
+            >
+              <CloudDownload size={16} />
+              <span>Search online &amp; download &quot;{query.trim()}&quot;</span>
+            </button>
+          </div>
+        </div>
       ) : (
         <div>
           {albums.length > 0 && (
@@ -276,7 +362,20 @@ export function SearchPage({ onToggleFavorite, onAddToPlaylistClick, onOpenAlbum
               )}
             </section>
           )}
+
+          <div style={{ marginTop: 14 }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => openOnlineSearchForQuery(query)}
+            >
+              <CloudDownload size={15} />
+              <span>Didn&apos;t find it? Search &amp; download &quot;{query.trim()}&quot; online</span>
+            </button>
+          </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

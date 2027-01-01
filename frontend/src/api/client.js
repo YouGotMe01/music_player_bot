@@ -124,6 +124,38 @@ export const api = {
   savePlaybackState: (state) =>
     request("/api/history/state", { method: "PUT", body: state }),
 
+  // Downloader (/search & uploads)
+  searchOnlineMusic: (q, { source = "auto", limit = 8 } = {}) =>
+    request(
+      `/api/downloader/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}&limit=${limit}`
+    ),
+  getRemoteAlbumDetail: (source, target) =>
+    request(
+      `/api/downloader/album?source=${encodeURIComponent(source)}&target=${encodeURIComponent(target)}`
+    ),
+  getDownloadTasks: () => request("/api/downloader/tasks"),
+  createDownloadTask: ({
+    source = "auto",
+    query_or_url,
+    title = null,
+    quality = "auto",
+    force = false,
+    selected_indices = null,
+  }) =>
+    request("/api/downloader/tasks", {
+      method: "POST",
+      body: {
+        source,
+        query_or_url,
+        ...(title ? { title } : {}),
+        quality,
+        force,
+        ...(selected_indices !== null ? { selected_indices } : {}),
+      },
+    }),
+  cancelDownloadTask: (gid) =>
+    request(`/api/downloader/tasks/${encodeURIComponent(gid)}`, { method: "DELETE" }),
+
   // System
   getSystemStatus: () => request("/api/system/status"),
   clearCache: () => request("/api/system/cache", { method: "DELETE" }),
