@@ -106,6 +106,7 @@ export function PlayerProvider({ children }) {
   const prefetchTimerRef = useRef(null);
   const autoplayLockRef = useRef(false);
   const pendingSeekRef = useRef(initialPos);
+  const compatTriedSongIdRef = useRef(null);
   const hasInteractedRef = useRef(false);
   const clearedByUserRef = useRef(false);
   const lastRemoteSaveMsRef = useRef(0);
@@ -286,10 +287,94 @@ export function PlayerProvider({ children }) {
     }, 1500);
   }, []);
 
+  const handlePlaybackFailure = useCallback(
+    async (songOverride = null, { fromPlayPromise = false } = {}) => {
+      const audio = audioRef.current;
+      const cur =
+        songOverride || stateRef.current.queue[stateRef.current.currentIndex];
+      const currentSrc = audio.getAttribute("src") || "";
+      const isCompatSrc = currentSrc.includes("compat=mp3");
+      const code = audio.error?.code;
+
+      if (cur && !isCompatSrc && compatTriedSongIdRef.current !== cur.id) {
+        try {
+          const probe = await fetch(`/api/songs/${cur.id}/stream`, {
+            headers: { Range: "bytes=0-0" },
+            credentials: "include",
+          });
+          if (!probe.ok) {
+            const data = await probe.json().catch(() => null);
+            if (data?.detail) {
+              setPlayerError(data.detail);
+              return;
+            }
+          } else {
+            compatTriedSongIdRef.current = cur.id;
+            const resumeAt = Math.max(pendingSeekRef.current || 0, audio.currentTime || 0);
+            if (resumeAt > 0) {
+              pendingSeekRef.current = resumeAt;
+            }
+            setPlayerError(null);
+            setIsBuffering(true);
+            audio.src = `/api/songs/${cur.id}/stream?compat=mp3`;
+            try {
+              await audio.play();
+              setIsPlaying(true);
+              api.recordHistory(cur.id, false).catch(() => {});
+              scheduleNextPrefetch(cur.id);
+              return;
+            } catch (retryErr) {
+              setIsPlaying(false);
+              setIsBuffering(false);
+              if (retryErr && retryErr.name === "AbortError") return;
+              if (retryErr && retryErr.name === "NotAllowedError") {
+                setPlayerError("Tap Play to resume audio playback.");
+                return;
+              }
+            }
+          }
+        } catch {
+          // Ignore probe failure and fall through to error formatting
+        }
+      } else if (cur && isCompatSrc) {
+        try {
+          const probe = await fetch(`/api/songs/${cur.id}/stream?compat=mp3`, {
+            headers: { Range: "bytes=0-0" },
+            credentials: "include",
+          });
+          if (!probe.ok) {
+            const data = await probe.json().catch(() => null);
+            if (data?.detail) {
+              setPlayerError(data.detail);
+              return;
+            }
+          }
+        } catch {
+          // Ignore probe error
+        }
+      } else if (fromPlayPromise && compatTriedSongIdRef.current === cur?.id) {
+        // Already triggered compat retry from onError listener
+        return;
+      }
+
+      if (code === 2) {
+        setPlayerError("Network interruption while streaming track.");
+      } else if (code === 3 || code === 4 || fromPlayPromise) {
+        setPlayerError(
+          `Track "${cur?.title || "audio"}" could not be played (${code ? `code ${code}, ` : ""}${cur?.filename || "unsupported format"}).`
+        );
+      } else {
+        setPlayerError("Audio playback error occurred.");
+      }
+    },
+    [scheduleNextPrefetch]
+  );
+
   const loadAndPlaySong = useCallback(async (song) => {
     const audio = audioRef.current;
     if (!song) return;
     pendingSeekRef.current = 0;
+    compatTriedSongIdRef.current = null;
     setPlayerError(null);
     setIsBuffering(true);
     setCurrentTime(0);
@@ -315,9 +400,13 @@ export function PlayerProvider({ children }) {
       }
       if (err && err.name === "NotAllowedError") {
         setPlayerError("Browser blocked automatic playback. Click Play to start.");
+        return;
+      }
+      if (err && err.name === "NotSupportedError") {
+        await handlePlaybackFailure(song, { fromPlayPromise: true });
       }
     }
-  }, [scheduleNextPrefetch]);
+  }, [handlePlaybackFailure, scheduleNextPrefetch]);
 
   const playSong = useCallback(
     (song, list = null, context = null) => {
@@ -384,8 +473,11 @@ export function PlayerProvider({ children }) {
         const hadSrc = Boolean(audio.getAttribute("src"));
         const streamUrl = `/api/songs/${currentSong.id}/stream`;
         if (!hadSrc) {
+          compatTriedSongIdRef.current = null;
           audio.src = streamUrl;
         } else if (audio.error) {
+          compatTriedSongIdRef.current = null;
+          audio.src = streamUrl;
           audio.load();
         }
         await audio.play();
@@ -397,13 +489,17 @@ export function PlayerProvider({ children }) {
       } catch (err) {
         setIsBuffering(false);
         if (err && err.name === "AbortError") return;
+        if (err && err.name === "NotSupportedError") {
+          await handlePlaybackFailure(currentSong, { fromPlayPromise: true });
+          return;
+        }
         setPlayerError(err?.message || "Unable to start audio playback.");
       }
     } else {
       audio.pause();
       setIsPlaying(false);
     }
-  }, [currentSong, scheduleNextPrefetch]);
+  }, [currentSong, handlePlaybackFailure, scheduleNextPrefetch]);
 
   const continueWithRandomSongs = useCallback(async () => {
     if (autoplayLockRef.current) return;
@@ -733,32 +829,7 @@ export function PlayerProvider({ children }) {
     const onError = async () => {
       setIsPlaying(false);
       setIsBuffering(false);
-      const cur = stateRef.current.queue[stateRef.current.currentIndex];
-      if (cur) {
-        try {
-          const probe = await fetch(`/api/songs/${cur.id}/stream`, {
-            headers: { Range: "bytes=0-0" },
-            credentials: "include",
-          });
-          if (!probe.ok) {
-            const data = await probe.json().catch(() => null);
-            if (data?.detail) {
-              setPlayerError(data.detail);
-              return;
-            }
-          }
-        } catch {
-          // Ignore probe failure and fall back to audio.error message
-        }
-      }
-      const code = audio.error?.code;
-      if (code === 2) {
-        setPlayerError("Network interruption while streaming track.");
-      } else if (code === 3 || code === 4) {
-        setPlayerError("Track could not be played (file unavailable, deleted on Telegram, or unsupported codec).");
-      } else {
-        setPlayerError("Audio playback error occurred.");
-      }
+      await handlePlaybackFailure();
     };
 
     const onVisibilityOrHide = () => {
@@ -799,7 +870,7 @@ export function PlayerProvider({ children }) {
       window.removeEventListener("pagehide", onVisibilityOrHide);
       document.removeEventListener("visibilitychange", onVisibilityOrHide);
     };
-  }, [loadAndPlaySong, continueWithRandomSongs, persistPlaybackState]);
+  }, [handlePlaybackFailure, loadAndPlaySong, continueWithRandomSongs, persistPlaybackState]);
 
   // Sync OS / mobile notification center & lock-screen controls via Media Session API
   useEffect(() => {

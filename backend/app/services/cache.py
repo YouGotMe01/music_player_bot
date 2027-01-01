@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 import logging
 import os
 from pathlib import Path
+import shutil
 import time
 from typing import Dict, Optional
 import uuid
@@ -70,33 +71,38 @@ class AudioCacheManager:
         self.session_factory = session_factory
         self.telegram = telegram
         self.cache_dir = settings.cache_dir_path.resolve()
+        self.compat_dir = self.cache_dir / "compat"
         self.artwork_dir = settings.artwork_dir_path.resolve()
         self.max_bytes = settings.cache_max_bytes
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.compat_dir.mkdir(parents=True, exist_ok=True)
         self.artwork_dir.mkdir(parents=True, exist_ok=True)
 
         self._inflight: Dict[int, InFlightDownload] = {}
         self._inflight_guard = asyncio.Lock()
+        self._compat_locks: Dict[int, asyncio.Lock] = {}
         self._active_readers: Dict[Path, int] = {}
         self._evict_lock = asyncio.Lock()
 
         self._cleanup_stale_parts()
 
     def _cleanup_stale_parts(self) -> None:
-        for entry in self.cache_dir.glob("*.part"):
-            try:
-                entry.unlink(missing_ok=True)
-            except OSError:
-                pass
+        for directory in (self.cache_dir, self.compat_dir):
+            if not directory.exists():
+                continue
+            for entry in directory.glob("*.part"):
+                with suppress(OSError):
+                    entry.unlink(missing_ok=True)
 
     def _audio_cache_files(self) -> list[Path]:
-        """Return all completed cached audio files (excludes .part, session/, artwork/)."""
-        if not self.cache_dir.exists():
-            return []
+        """Return all completed cached audio files (original + compat MP3, excludes .part)."""
         files = []
-        for p in self.cache_dir.iterdir():
-            if p.is_file() and not p.name.startswith(".") and not p.name.endswith(".part"):
-                files.append(p)
+        for directory in (self.cache_dir, self.compat_dir):
+            if not directory.exists():
+                continue
+            for p in directory.iterdir():
+                if p.is_file() and not p.name.startswith(".") and not p.name.endswith(".part"):
+                    files.append(p)
         return files
 
     def find_cached_path(self, song_id: int) -> Optional[Path]:
@@ -199,17 +205,36 @@ class AudioCacheManager:
                 except OSError as exc:
                     logger.warning("Failed to evict %s: %s", path, exc)
 
+    def _valid_cached_original(self, song: Song) -> Optional[Path]:
+        existing = self.find_cached_path(song.id)
+        if existing is None:
+            return None
+        if song.file_size and song.file_size > 0:
+            try:
+                if existing.stat().st_size < song.file_size:
+                    logger.warning(
+                        "Discarding truncated cached audio %s (%d/%d bytes)",
+                        existing.name,
+                        existing.stat().st_size,
+                        song.file_size,
+                    )
+                    existing.unlink(missing_ok=True)
+                    return None
+            except OSError:
+                return None
+        return existing
+
     async def start_or_get_stream_handle(
         self, song: Song
     ) -> tuple[Optional[Path], Optional[InFlightDownload]]:
         """Return either a completed cached Path or an active progressive InFlightDownload."""
-        existing = self.find_cached_path(song.id)
+        existing = self._valid_cached_original(song)
         if existing is not None:
             self._touch_file(existing)
             return existing, None
 
         async with self._inflight_guard:
-            existing = self.find_cached_path(song.id)
+            existing = self._valid_cached_original(song)
             if existing is not None:
                 self._touch_file(existing)
                 return existing, None
@@ -253,6 +278,67 @@ class AudioCacheManager:
         assert state is not None
         return "prefetching"
 
+    async def ensure_compat_mp3_cached(self, song: Song) -> Path:
+        """Transcode an unplayable track (e.g. FLAC/Opus on iOS/Mini App) into cached 320kbps MP3."""
+        compat_path = self.compat_dir / f"{song.id}.mp3"
+        if compat_path.exists() and compat_path.stat().st_size > 0:
+            self._touch_file(compat_path)
+            return compat_path
+
+        lock = self._compat_locks.setdefault(song.id, asyncio.Lock())
+        async with lock:
+            if compat_path.exists() and compat_path.stat().st_size > 0:
+                self._touch_file(compat_path)
+                return compat_path
+
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if not ffmpeg_bin:
+                raise RuntimeError("MP3 compatibility transcoding is unavailable (ffmpeg not found).")
+
+            source_path = await self.ensure_cached(song)
+            self.compat_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.compat_dir / f".{song.id}.{uuid.uuid4().hex}.part"
+
+            try:
+                async with self.pin_reader(source_path):
+                    proc = await asyncio.create_subprocess_exec(
+                        ffmpeg_bin,
+                        "-y",
+                        "-v",
+                        "error",
+                        "-i",
+                        str(source_path),
+                        "-vn",
+                        "-map",
+                        "0:a:0",
+                        "-c:a",
+                        "libmp3lame",
+                        "-b:a",
+                        "320k",
+                        "-ar",
+                        "44100",
+                        "-f",
+                        "mp3",
+                        str(tmp_path),
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    _stdout, stderr = await proc.communicate()
+                if proc.returncode != 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
+                    err_txt = stderr.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(
+                        f"Audio transcoding failed ({proc.returncode}): {err_txt or 'empty output'}"
+                    )
+                os.replace(tmp_path, compat_path)
+                self._touch_file(compat_path)
+            except BaseException:
+                with suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+                raise
+
+            await self.evict_if_needed(incoming_bytes=0)
+            return compat_path
+
     async def _stream_and_cache_song(self, song: Song, state: InFlightDownload) -> Path:
         try:
             await self.evict_if_needed(incoming_bytes=song.file_size or 0)
@@ -272,6 +358,10 @@ class AudioCacheManager:
 
             if state.bytes_written == 0 or not state.part_path.exists():
                 raise RuntimeError("Downloaded audio file is empty")
+            if song.file_size and song.file_size > 0 and state.bytes_written < song.file_size:
+                raise RuntimeError(
+                    f"Incomplete Telegram download ({state.bytes_written}/{song.file_size} bytes)"
+                )
 
             # Wait briefly for any active 64 KB progressive reader to close part_path before rename
             async with state.cond:

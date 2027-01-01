@@ -148,10 +148,10 @@ export function RemoteAlbumModal({
                         className="btn-secondary remote-track-dl-btn"
                         disabled={busy}
                         title={`Download ${tr.title}`}
-                        onClick={() => onDownloadWebTrack(tr, album, "flac", force)}
+                        onClick={() => onDownloadWebTrack(tr, album, "320", force)}
                       >
                         <Download size={13} />
-                        <span>FLAC</span>
+                        <span>MP3</span>
                       </button>
                     )}
                   </div>
@@ -229,19 +229,19 @@ export function RemoteAlbumModal({
               type="button"
               className="btn-primary"
               disabled={busy}
-              onClick={() => onDownloadAlbum(album, { quality: "flac", force })}
+              onClick={() => onDownloadAlbum(album, { quality: "320", force })}
             >
               <Download size={15} />
-              <span>FLAC (Best)</span>
+              <span>320kbps MP3</span>
             </button>
             <button
               type="button"
               className="btn-secondary"
               disabled={busy}
-              onClick={() => onDownloadAlbum(album, { quality: "320", force })}
+              onClick={() => onDownloadAlbum(album, { quality: "flac", force })}
             >
               <Download size={15} />
-              <span>320kbps MP3</span>
+              <span>FLAC (Best)</span>
             </button>
             <button
               type="button"

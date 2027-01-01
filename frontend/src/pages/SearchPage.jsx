@@ -211,7 +211,19 @@ export function SearchPage({
           autoSearchToken={autoSearchToken}
           tasks={downloadTasks}
           onTasksChanged={onRefreshDownloadTasks}
-          onSwitchToLibrary={() => setTab("library")}
+          onSwitchToLibrary={(titleHint) => {
+            if (typeof titleHint === "string") {
+              const cleaned = titleHint
+                .replace(/\s*\([^)]*track[s]?\)$/i, "")
+                .replace(/\s*\(Original Motion Picture Soundtrack\)$/i, "")
+                .trim();
+              if (cleaned && !cleaned.startsWith("http") && !cleaned.startsWith("spotify:")) {
+                setQuery(cleaned);
+                setOffset(0);
+              }
+            }
+            setTab("library");
+          }}
         />
       ) : (
         <>

@@ -205,3 +205,90 @@ async def test_streaming_range_concurrent_locking_and_edge_cases(
             r_err = await client.get("/api/songs/3/stream")
             assert r_err.status_code == 503
             assert list(app.state.cache_manager.cache_dir.glob("*.part")) == []
+
+
+async def test_compat_mp3_transcode_and_truncated_cache_guard(
+    test_settings: Settings, monkeypatch, tmp_path: Path
+):
+    flac_bytes = b"fLaC" + b"\x00" * 4096
+    compat_mp3_bytes = make_mp3_bytes(title="Compat Song", frames=6, tmp_dir=tmp_path)
+
+    tg = MockTelegramProvider()
+    tg.add_channel(
+        MockChannel(
+            chat_id=-1001001,
+            title="Music",
+            messages={
+                1: TelegramMediaInfo(
+                    message_id=1,
+                    chat_id=-1001001,
+                    is_audio=True,
+                    file_id="fid_flac",
+                    file_unique_id="uid_flac",
+                    file_name="YouTube Track.flac",
+                    file_size=len(flac_bytes),
+                    mime_type="audio/mpeg",  # intentionally generic; guess_mime_type should resolve audio/flac
+                ),
+                2: TelegramMediaInfo(
+                    message_id=2,
+                    chat_id=-1001001,
+                    is_audio=True,
+                    file_id="fid_trunc",
+                    file_unique_id="uid_trunc",
+                    file_name="Truncated Track.mp3",
+                    file_size=8192,
+                    mime_type="audio/mpeg",
+                ),
+            },
+            payloads={1: flac_bytes, 2: b"short-truncated-bytes"},
+        )
+    )
+
+    import app.services.cache as cache_mod
+
+    monkeypatch.setattr(cache_mod.shutil, "which", lambda name: "ffmpeg" if name == "ffmpeg" else None)
+
+    ffmpeg_calls = 0
+
+    class _FakeFfmpegProc:
+        def __init__(self, out_path: Path) -> None:
+            self.returncode = 0
+            self._out = out_path
+
+        async def communicate(self):
+            self._out.write_bytes(compat_mp3_bytes)
+            return b"", b""
+
+    async def _fake_exec(*cmd, **_kwargs):
+        nonlocal ffmpeg_calls
+        ffmpeg_calls += 1
+        return _FakeFfmpegProc(Path(cmd[-1]))
+
+    monkeypatch.setattr(cache_mod.asyncio, "create_subprocess_exec", _fake_exec)
+
+    app = create_app(settings=test_settings, telegram_provider=tg)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            await client.post("/api/auth/login", json={"username": "testuser", "password": "secret123"})
+            await client.post("/api/library/sync?wait=true", json={"full_rescan": False})
+
+            # Original FLAC stream corrects generic mime_type fallback to audio/flac
+            orig = await client.get("/api/songs/1/stream", headers={"Range": "bytes=0-3"})
+            assert orig.status_code == 206
+            assert orig.headers["content-type"].startswith("audio/flac")
+
+            # Compat MP3 transcode endpoint serves 200 & 206 MP3 and caches across repeated hits
+            compat_res = await client.get("/api/songs/1/stream?compat=mp3", headers={"Range": "bytes=0-127"})
+            assert compat_res.status_code == 206
+            assert compat_res.headers["content-type"].startswith("audio/mpeg")
+            assert compat_res.content == compat_mp3_bytes[:128]
+
+            compat_full = await client.get("/api/songs/1/stream?compat=mp3")
+            assert compat_full.status_code == 200
+            assert compat_full.content == compat_mp3_bytes
+            assert ffmpeg_calls == 1
+
+            # Truncated download (< file_size) must NOT stay cached as complete on disk
+            trunc_res = await client.get("/api/songs/2/stream?compat=mp3")
+            assert trunc_res.status_code == 503
+            assert app.state.cache_manager.find_cached_path(2) is None

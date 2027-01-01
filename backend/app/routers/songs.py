@@ -1,6 +1,7 @@
 """Songs listing, metadata, search (FTS5 + partial), artwork, and HTTP Range streaming."""
 
-from typing import Optional
+from pathlib import Path
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
@@ -320,6 +321,7 @@ async def get_song(song_id: int, session: AsyncSession = Depends(get_db)):
 async def stream_song(
     song_id: int,
     request: Request,
+    compat: Optional[Literal["mp3"]] = Query(default=None),
     session: AsyncSession = Depends(get_db),
     cache_mgr: AudioCacheManager = Depends(get_cache_manager),
 ):
@@ -336,6 +338,17 @@ async def stream_song(
     range_header = request.headers.get("range")
 
     try:
+        if compat == "mp3":
+            compat_path = await cache_mgr.ensure_compat_mp3_cached(song)
+            compat_name = f"{Path(song.filename).stem}.mp3"
+            return build_audio_stream_response(
+                cache_mgr=cache_mgr,
+                file_path=compat_path,
+                mime_type="audio/mpeg",
+                range_header=range_header,
+                filename=compat_name,
+            )
+
         cached_path, state = await cache_mgr.start_or_get_stream_handle(song)
         if cached_path is not None:
             return build_audio_stream_response(
@@ -391,6 +404,8 @@ async def stream_song(
             detail="Requested byte range is out of bounds",
             headers={"Content-Range": f"bytes */{exc.file_size}"},
         ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 @router.post("/api/songs/{song_id}/prefetch", status_code=status.HTTP_202_ACCEPTED)

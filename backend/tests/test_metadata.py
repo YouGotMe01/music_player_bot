@@ -191,3 +191,9 @@ def test_resolve_metadata_caption_and_composer_swap_guards():
     )
     assert meta_normal.title == "Monica"
     assert meta_normal.artist == "Anirudh Ravichander"
+
+    # 6. Extension MIME wins over generic audio/mpeg fallback for non-MP3 formats
+    assert guess_mime_type("Naa Ready.flac", "audio/mpeg") == "audio/flac"
+    assert guess_mime_type("Hukum.m4a", "audio/mpeg") == "audio/mp4"
+    assert guess_mime_type("Song.opus", "audio/mpeg") == "audio/opus"
+    assert guess_mime_type("Song.mp3", "audio/mpeg") == "audio/mpeg"

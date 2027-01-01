@@ -628,7 +628,7 @@ class DownloadManager:
 
                 if task.uploaded_tracks > 0:
                     task.stage = "Indexing"
-                    await self.indexer.sync_all(full_rescan=False)
+                    await self.indexer.sync_all(full_rescan=False, wait=True)
 
                 if task._playlist_info is not None and (task._uploaded_refs or task._existing_song_ids):
                     task.stage = "Creating Playlist"

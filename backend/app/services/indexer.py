@@ -84,9 +84,9 @@ class ChannelIndexer:
                 "last_sync_status": await self._get_setting(session, "last_sync_status"),
             }
 
-    async def sync_all(self, full_rescan: bool = False) -> SyncProgress:
-        """Synchronize all configured channels. Prevents overlapping runs."""
-        if self._sync_lock.locked():
+    async def sync_all(self, full_rescan: bool = False, wait: bool = False) -> SyncProgress:
+        """Synchronize all configured channels. Prevents overlapping runs unless wait=True."""
+        if not wait and self._sync_lock.locked():
             return self.progress
 
         async with self._sync_lock:

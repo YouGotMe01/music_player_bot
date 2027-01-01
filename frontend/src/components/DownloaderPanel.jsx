@@ -69,18 +69,18 @@ function RemoteResultCard({ item, busy, onInspectAlbum, onDownloadSong }) {
               type="button"
               className="btn-primary downloader-q-btn"
               disabled={busy}
-              onClick={() => onDownloadSong(item, "flac")}
+              onClick={() => onDownloadSong(item, "320")}
             >
               <Download size={13} />
-              <span>FLAC</span>
+              <span>320 MP3</span>
             </button>
             <button
               type="button"
               className="btn-secondary downloader-q-btn"
               disabled={busy}
-              onClick={() => onDownloadSong(item, "320")}
+              onClick={() => onDownloadSong(item, "flac")}
             >
-              <span>320</span>
+              <span>FLAC</span>
             </button>
             <button
               type="button"
@@ -147,7 +147,7 @@ function DownloadTaskCard({ task, cancellingGid, onCancel, onSwitchToLibrary }) 
             <button
               type="button"
               className="btn-secondary downloader-q-btn"
-              onClick={onSwitchToLibrary}
+              onClick={() => onSwitchToLibrary(task.title)}
             >
               <CheckCircle2 size={13} className="accent-text" />
               <span>In Library</span>
@@ -203,7 +203,7 @@ export function DownloaderPanel({
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [sourceMode, setSourceMode] = useState("auto"); // "auto" | "web" | "spotify"
-  const [directQuality, setDirectQuality] = useState("auto");
+  const [directQuality, setDirectQuality] = useState("320");
   const [forceReupload, setForceReupload] = useState(false);
 
   const [searching, setSearching] = useState(false);
@@ -487,9 +487,9 @@ export function DownloaderPanel({
                 value={directQuality}
                 onChange={(e) => setDirectQuality(e.target.value)}
               >
-                <option value="auto">Auto (Best)</option>
+                <option value="320">320kbps MP3 (Recommended)</option>
+                <option value="auto">Auto (Server Default)</option>
                 <option value="flac">FLAC (Lossless)</option>
-                <option value="320">320kbps MP3</option>
                 <option value="128">128kbps MP3</option>
               </select>
             )}

@@ -91,31 +91,36 @@ _MIME_ALIASES = {
 
 
 def guess_mime_type(filename: Optional[str], fallback: Optional[str] = None) -> str:
-    """Resolve an audio MIME type from fallback or filename extension."""
+    """Resolve an audio MIME type from extension or Telegram fallback."""
+    explicit_map = {
+        ".mp3": "audio/mpeg",
+        ".flac": "audio/flac",
+        ".m4a": "audio/mp4",
+        ".mp4": "audio/mp4",
+        ".aac": "audio/aac",
+        ".ogg": "audio/ogg",
+        ".oga": "audio/ogg",
+        ".opus": "audio/opus",
+        ".wav": "audio/wav",
+        ".wma": "audio/x-ms-wma",
+        ".aiff": "audio/aiff",
+        ".aif": "audio/aiff",
+        ".webm": "audio/webm",
+    }
+    ext = Path(filename).suffix.lower() if filename else ""
+    ext_mime = explicit_map.get(ext)
+
     if fallback:
         lower = fallback.lower().strip()
         if lower in _MIME_ALIASES:
             return _MIME_ALIASES[lower]
+        if ext_mime and ext != ".mp3" and lower in ("audio/mpeg", "audio/mp3", "audio/x-mp3"):
+            return ext_mime
         if lower.startswith("audio/") or lower in SUPPORTED_EXTRA_MIMES:
             return lower
+    if ext_mime:
+        return ext_mime
     if filename:
-        ext = Path(filename).suffix.lower()
-        explicit_map = {
-            ".mp3": "audio/mpeg",
-            ".flac": "audio/flac",
-            ".m4a": "audio/mp4",
-            ".aac": "audio/aac",
-            ".ogg": "audio/ogg",
-            ".oga": "audio/ogg",
-            ".opus": "audio/opus",
-            ".wav": "audio/wav",
-            ".wma": "audio/x-ms-wma",
-            ".aiff": "audio/aiff",
-            ".aif": "audio/aiff",
-            ".webm": "audio/webm",
-        }
-        if ext in explicit_map:
-            return explicit_map[ext]
         guessed, _ = mimetypes.guess_type(filename)
         if guessed:
             return guessed

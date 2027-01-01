@@ -387,6 +387,11 @@ class MasstamilanScraper:
                         f"Masstamilan blocked download with HTTP {resp.status_code}."
                     )
                 resp.raise_for_status()
+                content_type = resp.headers.get("content-type", "").lower()
+                if "text/html" in content_type:
+                    raise MasstamilanBlockedError(
+                        "Masstamilan returned an HTML challenge page instead of the audio file."
+                    )
 
                 filename = _filename_from_response(resp, abs_url)
                 final_path = dest_dir / filename

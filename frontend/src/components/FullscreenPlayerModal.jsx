@@ -23,6 +23,8 @@ export function FullscreenPlayerModal({ onClose, onToggleFavorite }) {
     duration,
     shuffle,
     repeatMode,
+    playerError,
+    clearError,
     togglePlayPause,
     playNextTrack,
     playPrevTrack,
@@ -73,6 +75,14 @@ export function FullscreenPlayerModal({ onClose, onToggleFavorite }) {
         </div>
 
         <div className="fullscreen-player-footer">
+          {playerError && (
+            <div className="error-banner" role="alert" style={{ marginBottom: 0 }}>
+              <span>{playerError}</span>
+              <button type="button" className="btn-secondary" onClick={clearError}>
+                Dismiss
+              </button>
+            </div>
+          )}
           <div className="fullscreen-track-row">
             <div className="fullscreen-track-meta">
               <div className="fullscreen-track-title">{currentSong.title}</div>
